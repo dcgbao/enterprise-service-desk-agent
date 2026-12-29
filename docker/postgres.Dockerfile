@@ -1,0 +1,1 @@
+FROM pgvector/pgvector:0.8.2-pg17
