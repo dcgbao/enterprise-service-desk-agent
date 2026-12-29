@@ -1,0 +1,358 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Digest-pinned Fargate web, API and one-off database initialization task.
+
+Parameters:
+  RegistryStack:
+    Type: String
+  PlatformStack:
+    Type: String
+  WebDigest:
+    Type: String
+    AllowedPattern: 'sha256:[0-9a-f]{64}'
+  ApiDigest:
+    Type: String
+    AllowedPattern: 'sha256:[0-9a-f]{64}'
+  DesiredCount:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1]
+    Description: Leave at zero until the T03 initialization task has succeeded.
+  InitializationCommand:
+    Type: CommaDelimitedList
+    Description: Confirm the T03 entry point before running the one-off task.
+    Default: /app/.venv/bin/python,-m,app.db.initialize
+  OpenAiSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:[^:]+:secretsmanager:[^:]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+
+Conditions:
+  HasOpenAiSecret: !Not [!Equals [!Ref OpenAiSecretArn, '']]
+
+Resources:
+  WebLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/web'
+      RetentionInDays: 7
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/api'
+      RetentionInDays: 7
+  InitLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/init'
+      RetentionInDays: 7
+
+  WebExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: WebExecution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource:
+                  Fn::ImportValue: !Sub '${RegistryStack}-WebRepositoryArn'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WebLogs.Arn
+  ApiExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: ApiExecution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource:
+                  Fn::ImportValue: !Sub '${RegistryStack}-ApiRepositoryArn'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ApiLogs.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+                  - !If [HasOpenAiSecret, !Ref OpenAiSecretArn, !Ref 'AWS::NoValue']
+  InitExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: InitExecution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource:
+                  Fn::ImportValue: !Sub '${RegistryStack}-ApiRepositoryArn'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt InitLogs.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - Fn::ImportValue: !Sub '${PlatformStack}-InitDatabaseSecretArn'
+                  - Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+
+  WebTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !GetAtt WebExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: web
+          Essential: true
+          Image: !Join
+            - '@'
+            - - Fn::ImportValue: !Sub '${RegistryStack}-WebRepositoryUri'
+              - !Ref WebDigest
+          PortMappings:
+            - ContainerPort: 3000
+          HealthCheck:
+            Command:
+              - CMD
+              - node
+              - -e
+              - "fetch('http://127.0.0.1:3000/health', {signal: AbortSignal.timeout(3000)}).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+            Interval: 30
+            Timeout: 5
+            Retries: 2
+            StartPeriod: 60
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WebLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+  ApiTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      Cpu: '512'
+      Memory: '2048'
+      ExecutionRoleArn: !GetAtt ApiExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: api
+          Essential: true
+          Image: !Join
+            - '@'
+            - - Fn::ImportValue: !Sub '${RegistryStack}-ApiRepositoryUri'
+              - !Ref ApiDigest
+          PortMappings:
+            - ContainerPort: 8000
+          Environment:
+            - Name: RDS_ENDPOINT
+              Value:
+                Fn::ImportValue: !Sub '${PlatformStack}-DatabaseEndpoint'
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom:
+                Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+            - !If
+              - HasOpenAiSecret
+              - Name: OPENAI_API_KEY
+                ValueFrom: !Ref OpenAiSecretArn
+              - !Ref AWS::NoValue
+          HealthCheck:
+            Command:
+              - CMD
+              - python
+              - -c
+              - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health/live', timeout=3).close()"
+            Interval: 30
+            Timeout: 5
+            Retries: 2
+            StartPeriod: 60
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ApiLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+  InitTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      Cpu: '512'
+      Memory: '2048'
+      ExecutionRoleArn: !GetAtt InitExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: init
+          Essential: true
+          Image: !Join
+            - '@'
+            - - Fn::ImportValue: !Sub '${RegistryStack}-ApiRepositoryUri'
+              - !Ref ApiDigest
+          Command: !Ref InitializationCommand
+          Environment:
+            - Name: PGHOST
+              Value:
+                Fn::ImportValue: !Sub '${PlatformStack}-DatabaseEndpoint'
+            - Name: PGPORT
+              Value: '5432'
+            - Name: PGDATABASE
+              Value: desk
+            - Name: PGSSLMODE
+              Value: verify-full
+            - Name: PGSSLROOTCERT
+              Value: /etc/ssl/certs/aws-rds.pem
+            - Name: PGGSSENCMODE
+              Value: disable
+          Secrets:
+            - Name: PGUSER
+              ValueFrom: !Join
+                - ''
+                - - Fn::ImportValue: !Sub '${PlatformStack}-InitDatabaseSecretArn'
+                  - ':username::'
+            - Name: PGPASSWORD
+              ValueFrom: !Join
+                - ''
+                - - Fn::ImportValue: !Sub '${PlatformStack}-InitDatabaseSecretArn'
+                  - ':password::'
+            - Name: RUNTIME_DATABASE_URL
+              ValueFrom:
+                Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref InitLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  WebService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster:
+        Fn::ImportValue: !Sub '${PlatformStack}-Cluster'
+      TaskDefinition: !Ref WebTask
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      DesiredCount: !Ref DesiredCount
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      HealthCheckGracePeriodSeconds: 60
+      EnableExecuteCommand: false
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            Fn::Split:
+              - ','
+              - Fn::ImportValue: !Sub '${PlatformStack}-PublicSubnets'
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${PlatformStack}-WebSecurityGroup'
+      LoadBalancers:
+        - ContainerName: web
+          ContainerPort: 3000
+          TargetGroupArn:
+            Fn::ImportValue: !Sub '${PlatformStack}-WebTargetGroup'
+  ApiService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster:
+        Fn::ImportValue: !Sub '${PlatformStack}-Cluster'
+      TaskDefinition: !Ref ApiTask
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      DesiredCount: !Ref DesiredCount
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      HealthCheckGracePeriodSeconds: 60
+      EnableExecuteCommand: false
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            Fn::Split:
+              - ','
+              - Fn::ImportValue: !Sub '${PlatformStack}-PublicSubnets'
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${PlatformStack}-ApiSecurityGroup'
+      LoadBalancers:
+        - ContainerName: api
+          ContainerPort: 8000
+          TargetGroupArn:
+            Fn::ImportValue: !Sub '${PlatformStack}-ApiTargetGroup'
+
+Outputs:
+  WebService:
+    Value: !GetAtt WebService.Name
+  ApiService:
+    Value: !GetAtt ApiService.Name
+  InitializationTask:
+    Value: !Ref InitTask

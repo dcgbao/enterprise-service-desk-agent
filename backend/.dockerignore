@@ -2,6 +2,7 @@
 !Dockerfile
 !pyproject.toml
 !uv.lock
+!aws-rds-seoul-ca.crt
 !app/
 !app/**
 **/__pycache__/

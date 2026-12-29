@@ -1,0 +1,423 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Network, ALB, ECS cluster and private PostgreSQL for the Service Desk demo.
+
+Parameters:
+  AvailabilityZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+  AvailabilityZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+  PostgresVersion:
+    Type: String
+    Default: '17.12'
+    AllowedPattern: '17\.[0-9]+(?:-R[0-9]+)?'
+  ProtectDatabase:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  ListenerMode:
+    Type: String
+    Default: HealthOnly
+    AllowedValues: [HealthOnly, HTTPS]
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:[^:]+:acm:[^:]+:[0-9]{12}:certificate/[0-9a-f-]+)?'
+  PublicHostname:
+    Type: String
+    Default: unset.invalid
+    MinLength: 1
+    AllowedPattern: '([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+'
+
+Rules:
+  DistinctAvailabilityZones:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref AvailabilityZoneA, !Ref AvailabilityZoneB]]
+        AssertDescription: Choose two different Availability Zones.
+  HttpsRequiresCertificateAndHostname:
+    RuleCondition: !Equals [!Ref ListenerMode, HTTPS]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CertificateArn, '']]
+        AssertDescription: HTTPS requires an issued regional ACM certificate.
+      - Assert: !Not [!Equals [!Ref PublicHostname, unset.invalid]]
+        AssertDescription: HTTPS requires a controlled public hostname.
+
+Conditions:
+  UseHttps: !Equals [!Ref ListenerMode, HTTPS]
+  HealthOnly: !Equals [!Ref ListenerMode, HealthOnly]
+  DatabaseProtected: !Equals [!Ref ProtectDatabase, 'true']
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneA
+      CidrBlock: 10.42.0.0/24
+      MapPublicIpOnLaunch: false
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneB
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: false
+  PrivateA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneA
+      CidrBlock: 10.42.10.0/24
+      MapPublicIpOnLaunch: false
+  PrivateB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneB
+      CidrBlock: 10.42.11.0/24
+      MapPublicIpOnLaunch: false
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  PublicInternet:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  PublicRouteA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicA
+      RouteTableId: !Ref PublicRoutes
+  PublicRouteB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicB
+      RouteTableId: !Ref PublicRoutes
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  PrivateRouteA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateA
+      RouteTableId: !Ref PrivateRoutes
+  PrivateRouteB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateB
+      RouteTableId: !Ref PrivateRoutes
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ALB ingress only and outbound HTTPS for web tasks.
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ALB ingress for API and HTTPS and database egress for API and initialization.
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: PostgreSQL ingress from API and initialization tasks.
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref ApiSecurityGroup
+      SecurityGroupEgress:
+        # A loopback-only rule suppresses the default allow-all rule. Replies are stateful.
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+  ApiToDatabase:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref ApiSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !Ref DatabaseSecurityGroup
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Public listeners and egress to the two application target groups.
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - !If
+          - UseHttps
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            CidrIp: 0.0.0.0/0
+          - !Ref AWS::NoValue
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          DestinationSecurityGroupId: !Ref WebSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          DestinationSecurityGroupId: !Ref ApiSecurityGroup
+  WebFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref WebSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3000
+      ToPort: 3000
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+  ApiFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref ApiSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: [PublicInternet, PublicRouteA, PublicRouteB]
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      Subnets: [!Ref PublicA, !Ref PublicB]
+      SecurityGroups: [!Ref AlbSecurityGroup]
+  WebTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Protocol: HTTP
+      Port: 3000
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+  ApiTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8000
+      HealthCheckPath: /api/health/ready
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - !If
+          - UseHttps
+          - Type: redirect
+            RedirectConfig:
+              Protocol: HTTPS
+              Port: '443'
+              Host: !Ref PublicHostname
+              StatusCode: HTTP_301
+          - Type: fixed-response
+            FixedResponseConfig:
+              StatusCode: '403'
+              ContentType: text/plain
+  HttpWebHealth:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HealthOnly
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 10
+      Conditions:
+        - Field: http-request-method
+          HttpRequestMethodConfig:
+            Values: [GET]
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: [/health]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref WebTargetGroup
+  HttpApiHealth:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HealthOnly
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 20
+      Conditions:
+        - Field: http-request-method
+          HttpRequestMethodConfig:
+            Values: [GET]
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: [/api/health/live, /api/health/ready]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ApiTargetGroup
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: UseHttps
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref WebTargetGroup
+  HttpsApiRoutes:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: UseHttps
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: [/api, '/api/*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ApiTargetGroup
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+  DbSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    DependsOn: [PrivateRouteA, PrivateRouteB]
+    Properties:
+      DBSubnetGroupDescription: Local-only database subnets across two AZs.
+      SubnetIds: [!Ref PrivateA, !Ref PrivateB]
+  DbParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: Require TLS for PostgreSQL clients.
+      Family: postgres17
+      Parameters:
+        rds.force_ssl: '1'
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref PostgresVersion
+      EngineLifecycleSupport: open-source-rds-extended-support-disabled
+      DBInstanceClass: db.t4g.micro
+      DBName: desk
+      MasterUsername: desk_init
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref DbSubnets
+      VPCSecurityGroups: [!Ref DatabaseSecurityGroup]
+      DBParameterGroupName: !Ref DbParameters
+      AvailabilityZone: !Ref AvailabilityZoneA
+      MultiAZ: false
+      PubliclyAccessible: false
+      Port: 5432
+      AllocatedStorage: '20'
+      StorageType: gp3
+      StorageEncrypted: true
+      CACertificateIdentifier: rds-ca-rsa2048-g1
+      AutoMinorVersionUpgrade: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      DeletionProtection: !If [DatabaseProtected, true, false]
+  RuntimeDatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${AWS::StackName}/runtime-database'
+      Description: Supply the desk_runtime PostgreSQL URL as the secret string before initialization.
+
+Outputs:
+  AlbDnsName:
+    Value: !GetAtt LoadBalancer.DNSName
+  AlbHostedZoneId:
+    Value: !GetAtt LoadBalancer.CanonicalHostedZoneID
+  Cluster:
+    Value: !Ref Cluster
+    Export:
+      Name: !Sub '${AWS::StackName}-Cluster'
+  PublicSubnets:
+    Value: !Join [',', [!Ref PublicA, !Ref PublicB]]
+    Export:
+      Name: !Sub '${AWS::StackName}-PublicSubnets'
+  WebSecurityGroup:
+    Value: !Ref WebSecurityGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-WebSecurityGroup'
+  ApiSecurityGroup:
+    Value: !Ref ApiSecurityGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiSecurityGroup'
+  WebTargetGroup:
+    Value: !Ref WebTargetGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-WebTargetGroup'
+  ApiTargetGroup:
+    Value: !Ref ApiTargetGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiTargetGroup'
+  DatabaseId:
+    Value: !Ref Database
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export:
+      Name: !Sub '${AWS::StackName}-DatabaseEndpoint'
+  InitDatabaseSecretArn:
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+    Export:
+      Name: !Sub '${AWS::StackName}-InitDatabaseSecretArn'
+  RuntimeDatabaseSecretArn:
+    Value: !Ref RuntimeDatabaseSecret
+    Export:
+      Name: !Sub '${AWS::StackName}-RuntimeDatabaseSecretArn'

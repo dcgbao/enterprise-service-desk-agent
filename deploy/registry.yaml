@@ -1,0 +1,40 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private image repositories for the Enterprise Service Desk demo.
+
+Resources:
+  WebRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}/web'
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+  ApiRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}/api'
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+
+Outputs:
+  WebRepositoryUri:
+    Value: !GetAtt WebRepository.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-WebRepositoryUri'
+  WebRepositoryArn:
+    Value: !GetAtt WebRepository.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-WebRepositoryArn'
+  ApiRepositoryUri:
+    Value: !GetAtt ApiRepository.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiRepositoryUri'
+  ApiRepositoryArn:
+    Value: !GetAtt ApiRepository.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiRepositoryArn'

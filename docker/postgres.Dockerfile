@@ -1,1 +1,1 @@
-FROM pgvector/pgvector:0.8.2-pg17
+FROM pgvector/pgvector:0.8.2-pg17@sha256:e04af45eb526378554a24ed05b37d9ea56fd623feca9adf264d4f47d875c9a93

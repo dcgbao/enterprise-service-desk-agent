@@ -1,9 +1,9 @@
-FROM python:3.12.13-slim-bookworm AS base
+FROM python:3.12.13-slim-bookworm@sha256:6e13e65c55e33adf203d77ee371cf8bf5d81bd4902ef07565721f46bf44917af AS base
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 FROM base AS dependencies
-COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.11.2@sha256:a4b988852921cbd194dcb3dfe7e355a19ecfd77563fb821ad9d2cd6582212055 /uv /usr/local/bin/uv
 ENV UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
@@ -13,8 +13,9 @@ ENV PATH="/app/.venv/bin:${PATH}"
 RUN useradd --no-create-home --user-group --uid 10001 app
 COPY --from=dependencies /app/.venv /app/.venv
 COPY app ./app
+COPY aws-rds-seoul-ca.crt /etc/ssl/certs/aws-rds.pem
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=2 \
     CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health/live', timeout=3).close()"]
-CMD ["/app/.venv/bin/uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["/app/.venv/bin/uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
