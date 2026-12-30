@@ -2,7 +2,7 @@ from typing import Self
 
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
-from pydantic import Field, PostgresDsn, ValidationError, field_validator, model_validator
+from pydantic import Field, HttpUrl, PostgresDsn, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RDS_CA_PATH = "/etc/ssl/certs/aws-rds.pem"
@@ -13,6 +13,40 @@ class Settings(BaseSettings):
 
     database_url: PostgresDsn = Field(repr=False)
     rds_endpoint: str | None = None
+    # Health-only deployments can start without exposing authentication routes.
+    browser_origin: str | None = None
+
+    @model_validator(mode="after")
+    def validate_browser_origin(self) -> Self:
+        if self.browser_origin is None:
+            return self
+        url = HttpUrl(self.browser_origin)
+        if (
+            str(url) != self.browser_origin + "/"
+            or url.path != "/"
+            or url.username is not None
+            or url.password is not None
+            or url.query is not None
+            or url.fragment is not None
+            or not url.port
+            or (
+                url.scheme == "http"
+                and (
+                    self.rds_endpoint is not None
+                    or url.host not in {"127.0.0.1", "localhost", "[::1]"}
+                )
+            )
+        ):
+            raise ValueError("Expected a canonical HTTPS origin or local loopback HTTP origin")
+        return self
+
+    @property
+    def secure_cookie(self) -> bool:
+        return bool(self.browser_origin and self.browser_origin.startswith("https://"))
+
+    @property
+    def cookie_name(self) -> str:
+        return "__Host-desk_session" if self.secure_cookie else "desk_session"
 
     @field_validator("database_url")
     @classmethod
@@ -75,5 +109,6 @@ def load_settings() -> Settings:
         raise RuntimeError(
             "Invalid configuration. Set DATABASE_URL to a PostgreSQL URL "
             "with one host, desk_runtime credentials and a database. For RDS use "
-            "the RDS endpoint, sslmode=verify-full, the packaged RDS CA and gssencmode=disable."
+            "the RDS endpoint, sslmode=verify-full, the packaged RDS CA and gssencmode=disable. "
+            "BROWSER_ORIGIN must be one HTTPS origin or local loopback HTTP origin."
         ) from None

@@ -3,11 +3,11 @@
 import secrets
 from uuid import UUID
 
-from argon2 import PasswordHasher
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.initialize import InitSettings, owner_engine
 from app.db.models import Asset, EquipmentItem, User, UserRole
+from app.services.credentials import PASSWORDS
 
 MANAGER = UUID("d180701c-4652-4fc6-a960-8afb36a7786e")
 REQUESTER = UUID("82f84696-aa14-4695-b401-ce7860c1df44")
@@ -17,7 +17,6 @@ ASSET = UUID("246265cb-d847-47c3-9356-39b8b4cd682b")
 
 
 def seed(settings: InitSettings) -> None:
-    hasher = PasswordHasher()
     with owner_engine(settings) as engine, engine.begin() as connection:
         for user_id, login, display, department, manager_id, role in (
             (MANAGER, "demo.manager", "Demo Manager", "Operations", None, "approver"),
@@ -34,7 +33,7 @@ def seed(settings: InitSettings) -> None:
                     department=department,
                     active=True,
                     manager_id=manager_id,
-                    password_hash=hasher.hash(secrets.token_bytes(32)),
+                    password_hash=PASSWORDS.hash(secrets.token_bytes(32)),
                 )
                 .on_conflict_do_nothing(index_elements=["id"])
             )
