@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
+import { AuthProvider } from "../components/AuthProvider";
+import "./globals.css";
+
 export const metadata: Metadata = {
   title: "Enterprise Service Desk Agent",
+  description: "Authenticated IT service desk intake, approvals, and equipment fulfillment.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <AuthProvider>{children}</AuthProvider>
+      </body>
     </html>
   );
 }
