@@ -8,7 +8,7 @@ This runbook prepares an AWS demonstration in `ap-northeast-2` (Seoul, provision
 | --- | --- |
 | Project owner | Confirm the region, planned start and end dates, and spending authorization for the chosen window. Set an AWS Budget with a notification recipient and a spending threshold before deploying. Allow for billing delay and arrange operator coverage for the planned teardown. |
 | AWS account administrator | Supply an authorized operator role or federated session and confirm regional quotas for networking, ALB, Fargate services and rolling replacements, the init task, RDS, ECR, logs and secrets. Review the IAM prerequisites below. The T02 preflight passed STS and RDS reads. CloudFormation denied `ValidateTemplate`, and write permissions and quotas remain unverified. |
-| Database and application owners | Deliver T03's one-off initializer, migrations, saver setup and runtime grants. Confirm the initializer command, prepared synthetic data, RDS extension installation and the TLS checks below. T04 stays gated on T03. |
+| Database and application owners | Confirm the API image includes T03 migrations and the one-off initializer. Verify extension installation, runtime grants and TLS on RDS during T04. |
 | DNS and release owners | Obtain authorized control of an existing domain or delegated subdomain, DNS editing access and an **issued ACM public certificate in Seoul** that covers the hostname. These are unresolved. T04 can use health-only HTTP. T20 release requires trusted HTTPS. |
 | Application and model owners | Before release, configure the exact HTTPS browser origin, secure session cookies and CSRF settings, synthetic sign-in secrets, model IDs, embedding dimension, pricing and spend limits. Verify model-account access, budget and capability probes. If using OpenAI, provide the full Seoul Secrets Manager ARN for an API key stored as a plain secret string under the AWS-managed key. |
 
@@ -99,7 +99,7 @@ The image packages the [official Seoul CA bundle](https://truststore.pki.rds.ama
 
 ## 4. Register tasks, initialize RDS and start services
 
-Deploy the services stack at zero replicas. Override `InitializationCommand` with the T03 entry point if it differs from the template's provisional value. Register tasks using the final T03 API digest before attempting initialization.
+Deploy the services stack at zero replicas using the same T03 API digest for both tasks. Keep the default `InitializationCommand` (`/app/.venv/bin/python -m app.db.initialize`).
 
 ```bash
 deploy_services() {
@@ -116,16 +116,19 @@ INIT_TASK=$(stack_output "$SERVICES_STACK" InitializationTask)
 PUBLIC_SUBNETS=$(stack_output "$PLATFORM_STACK" PublicSubnets)
 API_SG=$(stack_output "$PLATFORM_STACK" ApiSecurityGroup)
 
-# Run after T03 is available and the stack has the confirmed initialization command.
 TASK_ARN=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$INIT_TASK" \
   --launch-type FARGATE --platform-version 1.4.0 \
   --network-configuration "awsvpcConfiguration={subnets=[$PUBLIC_SUBNETS],securityGroups=[$API_SG],assignPublicIp=ENABLED}" \
   --query 'tasks[0].taskArn' --output text)
 ```
 
-If `TASK_ARN` is empty or `None`, check the ECS run-task failure details before retrying. Otherwise, wait with `aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK_ARN"`, then inspect the container exit code, stopped reason and init log. A successful T03 command runs extension setup, migrations, saver setup and runtime grants. Run synthetic seeding and ingestion explicitly as the relevant tasks become available. The init task receives RDS-managed `desk_init` credentials via `PGUSER`/`PGPASSWORD` and the verified endpoint and TLS settings via libpq variables. It uses `RUNTIME_DATABASE_URL` to provision and check the separate `desk_runtime` login. Only initialization can read the master secret. The runtime role gets application DML and required saver grants, with no role administration, extension installation or schema ownership.
+If `TASK_ARN` is empty or `None`, check the ECS run-task failure details before retrying. Otherwise, wait with `aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$TASK_ARN"`, then inspect the container exit code, stopped reason and init log. Require exit code zero. Initialization creates the vector extension, upgrades Alembic to head, sets up PostgresSaver in `checkpoints`, applies runtime grants and checks migration readiness with the runtime login.
 
-Use the init task's database verification to check `pg_available_extensions` and `pg_extension` for `vector` (expected version `0.8.6`), plus `pg_stat_ssl` for the current backend on each connection path. Test rejection with a wrong hostname, an unrelated CA and TLS disabled. Verify private connectivity, the distinct DB roles and their grants before starting services. Record the results without DSNs or secret values.
+The init task receives RDS-managed `desk_init` credentials via `PGUSER`/`PGPASSWORD` and the verified endpoint and TLS settings via libpq variables. It uses `RUNTIME_DATABASE_URL` to provision and check the separate `desk_runtime` login. Only initialization can read the master secret. The runtime role gets application DML and required saver grants, with no role administration, extension installation or schema ownership.
+
+To load the minimal equipment fixture after successful initialization, repeat the run-task command with `--overrides '{"containerOverrides":[{"name":"init","command":["/app/.venv/bin/python","-m","app.db.seed"]}]}'` and repeat the exit checks. This repeatable seed creates no usable sign-in credentials. Full seeding and ingestion remain separate tasks.
+
+During T04, separately check `pg_available_extensions` and `pg_extension` for `vector` (expected version `0.8.6`), plus `pg_stat_ssl` for the current backend on each connection path. Test rejection with a wrong hostname, an unrelated CA and TLS disabled. Verify private connectivity, the distinct DB roles and their grants before starting services. Record the results without DSNs or secret values.
 
 ```bash
 deploy_services DesiredCount=1

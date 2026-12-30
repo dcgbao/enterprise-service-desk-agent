@@ -13,6 +13,7 @@ ENV PATH="/app/.venv/bin:${PATH}"
 RUN useradd --no-create-home --user-group --uid 10001 app
 COPY --from=dependencies /app/.venv /app/.venv
 COPY app ./app
+COPY migrations ./migrations
 COPY aws-rds-seoul-ca.crt /etc/ssl/certs/aws-rds.pem
 USER app
 EXPOSE 8000

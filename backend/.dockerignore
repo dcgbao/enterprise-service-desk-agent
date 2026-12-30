@@ -5,6 +5,8 @@
 !aws-rds-seoul-ca.crt
 !app/
 !app/**
+!migrations/
+!migrations/**
 **/__pycache__/
 **/*.py[codz]
 **/.env*

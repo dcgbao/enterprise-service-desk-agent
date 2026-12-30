@@ -3,7 +3,7 @@ set -euo pipefail
 
 image=${1:?Pass the local backend image tag to test}
 container=$(docker run --detach --pull never --platform linux/amd64 --publish 127.0.0.1::8000 \
-  --env DATABASE_URL=postgresql://test:fixture@db.invalid/desk "$image")
+  --env DATABASE_URL=postgresql://desk_runtime:fixture@db.invalid/desk "$image")
 trap 'docker rm --force "$container" >/dev/null' EXIT
 
 health_url="http://$(docker port "$container" 8000/tcp)/api/health/live"

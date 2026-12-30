@@ -15,9 +15,27 @@ services:
     platform: linux/amd64
     build: ./backend
     environment:
-      DATABASE_URL: "postgresql://desk:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/desk"
+      DATABASE_URL: &runtime_url "postgresql://desk_runtime:${RUNTIME_POSTGRES_PASSWORD:?Set RUNTIME_POSTGRES_PASSWORD in .env}@db:5432/desk"
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  init:
+    profiles: [tools]
+    platform: linux/amd64
+    build: ./backend
+    command: ["python", "-m", "app.db.initialize"]
+    healthcheck:
+      disable: true
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: desk
+      PGUSER: desk
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      RUNTIME_DATABASE_URL: *runtime_url
     depends_on:
       db:
         condition: service_healthy

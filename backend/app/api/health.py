@@ -1,8 +1,7 @@
 import psycopg
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-
-from app.config import Settings
+from sqlalchemy.exc import SQLAlchemyError
 
 router = APIRouter(prefix="/api/health")
 
@@ -14,17 +13,11 @@ def live() -> JSONResponse:
 
 @router.get("/ready")
 def ready(request: Request) -> JSONResponse:
-    settings: Settings = request.app.state.settings
-    # Migration readiness will be checked once migrations exist.
     try:
-        with psycopg.connect(
-            str(settings.database_url),
-            connect_timeout=2,
-            options="-c statement_timeout=2000",
-            autocommit=True,
-        ) as connection:
-            connection.execute("SELECT 1")
-    except psycopg.Error:
+        available = request.app.state.database.ready()
+    except (psycopg.Error, SQLAlchemyError):
+        available = False
+    if not available:
         return JSONResponse(
             {"status": "unavailable"},
             status_code=503,
