@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, and_, exists, or_, select
+from sqlalchemy import Engine, and_, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 
 from app.db.models import (
     AccessRule,
@@ -26,6 +26,7 @@ from app.services.authorization import (
     Conflict,
     Inaccessible,
     Role,
+    active_role,
     assigned_approvals,
     require_decision,
 )
@@ -80,8 +81,11 @@ class DecisionResult:
     replayed: bool
 
 
-class _StaleAuthorityRepaired(Exception):
+class StaleAuthorityRepaired(Inaccessible):
     """Internal signal that a stale pending route was repaired and must commit before 404."""
+
+    def __init__(self, replacement: UUID | None):
+        self.replacement = replacement
 
 
 def _derive_allowed_actions(approval: Approval, ticket: Ticket) -> tuple[str, ...]:
@@ -131,19 +135,6 @@ def _build_approval_view(
     )
 
 
-def _active_approver_exists(actor_id: UUID):
-    approver_user = aliased(User)
-    return exists(
-        select(approver_user.id)
-        .join(UserRole, UserRole.user_id == approver_user.id)
-        .where(
-            approver_user.id == actor_id,
-            approver_user.active,
-            UserRole.role == Role.APPROVER,
-        )
-    )
-
-
 def list_assigned_approvals(engine: Engine, actor: Actor) -> list[ApprovalView]:
     """Return actionable pending approvals under the actor's current organizational authority."""
     if Role.APPROVER not in actor.roles:
@@ -152,7 +143,7 @@ def list_assigned_approvals(engine: Engine, actor: Actor) -> list[ApprovalView]:
         rows = db.execute(
             select(Approval, Ticket, Revision, User, EquipmentItem, Application)
             .where(
-                _active_approver_exists(actor.user_id),
+                active_role(actor, Role.APPROVER),
                 Approval.id.in_(assigned_approvals(actor).with_only_columns(Approval.id)),
             )
             .join(Ticket, Ticket.id == Approval.ticket_id)
@@ -175,6 +166,18 @@ def get_assigned_approval(engine: Engine, actor: Actor, approval_id: UUID) -> Ap
     Approver can reload decided, invalidated, or stale approvals with derived
     allowed_actions, while lost authority returns Inaccessible (404).
     """
+    return _read_assigned_approval(engine, actor, Approval.id == approval_id)
+
+
+def get_ticket_approval(engine: Engine, actor: Actor, ticket_id: UUID) -> ApprovalView:
+    """Ticket detail may expose only the current, non-invalidated approval."""
+    return _read_assigned_approval(
+        engine, actor, Ticket.id == ticket_id,
+        Approval.rev == Ticket.current_rev, Approval.invalidated_at.is_(None),
+    )
+
+
+def _read_assigned_approval(engine: Engine, actor: Actor, *scope) -> ApprovalView:
     if Role.APPROVER not in actor.roles:
         raise Inaccessible
     with Session(engine) as db:
@@ -189,8 +192,8 @@ def get_assigned_approval(engine: Engine, actor: Actor, approval_id: UUID) -> Ap
             .outerjoin(EquipmentItem, EquipmentItem.id == Revision.item_id)
             .outerjoin(Application, Application.id == Revision.app_id)
             .where(
-                Approval.id == approval_id,
-                _active_approver_exists(actor.user_id),
+                *scope,
+                active_role(actor, Role.APPROVER),
                 Approval.approver_id == actor.user_id,
                 Ticket.requester_id != actor.user_id,
                 or_(
@@ -303,10 +306,10 @@ def _has_current_authority(
     return False
 
 
-def _resolve_replacement_approver(
+def resolve_eligible_approver(
     db: Session, ticket: Ticket, revision: Revision
 ) -> tuple[UUID | None, str | None]:
-    """Resolve an eligible replacement Approver for a stale pending route, or return block reason."""
+    """Resolve the currently eligible Approver, or return block reason."""
     requester = db.scalar(
         select(User).where(User.id == ticket.requester_id).with_for_update(read=True)
     )
@@ -359,28 +362,40 @@ def _resolve_replacement_approver(
     return eligible, None
 
 
-def _repair_stale_pending_route(
+def repair_stale_route(
     db: Session,
     ticket: Ticket,
     stale_approval: Approval,
     correlation_id: UUID,
-) -> bool:
-    """Invalidate a stale pending approval and reroute or escalate to Needs attention.
+) -> UUID | None:
+    """Invalidate a stale pre-fulfillment approval and reroute or escalate to Needs attention.
 
-    Returns False without mutating state if routing is blocked and no eligible
+    Return without mutating state if routing is blocked and no eligible
     Support User exists, preventing an unassigned Needs attention ticket.
     """
+    previous_status = ticket.status
+    if (
+        previous_status not in {"Pending approval", "Approved"}
+        or ticket.fulfillment_started_at is not None
+        or stale_approval.invalidated_at is not None
+        or stale_approval.ticket_id != ticket.id
+        or stale_approval.rev != ticket.current_rev
+        or stale_approval.decision == "rejected"
+    ):
+        return None
     revision = db.get(Revision, (ticket.id, ticket.current_rev))
     if revision is None:
         raise RuntimeError("Missing current revision for ticket")
 
-    replacement_id, block_reason = _resolve_replacement_approver(db, ticket, revision)
+    replacement_id, block_reason = resolve_eligible_approver(db, ticket, revision)
+    if replacement_id == stale_approval.approver_id:
+        return None
     support_id: UUID | None = None
     support_changed = False
     if replacement_id is None:
         support_id, support_changed = resolve_support_assignee(db, ticket)
         if support_id is None:
-            return False
+            return None
 
     now = datetime.now(UTC)
     stale_approval.invalidated_at = now
@@ -392,8 +407,8 @@ def _repair_stale_pending_route(
             rev=ticket.current_rev,
             actor_id=None,
             action="invalidated",
-            from_status="Pending approval",
-            to_status="Pending approval",
+            from_status=previous_status,
+            to_status=previous_status,
             public_note="Previous approval invalidated due to authority change",
             audit_details={
                 "approval_id": str(stale_approval.id),
@@ -412,6 +427,8 @@ def _repair_stale_pending_route(
             approver_id=replacement_id,
             decision="pending",
         )
+        ticket.status = "Pending approval"
+        ticket.support_id = None
         db.add(replacement)
         db.flush()
         ticket.version += 1
@@ -422,7 +439,7 @@ def _repair_stale_pending_route(
                 rev=ticket.current_rev,
                 actor_id=None,
                 action="rerouted",
-                from_status="Pending approval",
+                from_status=previous_status,
                 to_status="Pending approval",
                 public_note="Request rerouted to current approval authority",
                 audit_details={
@@ -468,7 +485,7 @@ def _repair_stale_pending_route(
                 rev=ticket.current_rev,
                 actor_id=None,
                 action="needs_attention",
-                from_status="Pending approval",
+                from_status=previous_status,
                 to_status="Needs attention",
                 public_note="Approval routing is blocked and requires IT Support review",
                 audit_details={
@@ -500,7 +517,7 @@ def _repair_stale_pending_route(
             )
     db.add_all(events)
     db.flush()
-    return True
+    return replacement.id if replacement_id is not None else None
 
 
 def _lock_approval_scope(
@@ -566,8 +583,9 @@ def _record_decision_tx(
             and approval.rev == ticket.current_rev
             and ticket.status == "Pending approval"
         ):
-            if _repair_stale_pending_route(db, ticket, approval, correlation_id):
-                raise _StaleAuthorityRepaired
+            replacement = repair_stale_route(db, ticket, approval, correlation_id)
+            if approval.invalidated_at is not None:
+                raise StaleAuthorityRepaired(replacement)
         raise Inaccessible
 
     existing_receipt = find_receipt(db, principal_key, DECISION_OPERATION, idempotency_key)
@@ -715,7 +733,7 @@ def record_decision(
     )
     corr_id = correlation_id or uuid4()
 
-    repaired = False
+    repaired = None
     try:
         with Session(engine) as db, db.begin():
             try:
@@ -732,9 +750,9 @@ def record_decision(
                     input_digest=input_digest,
                     correlation_id=corr_id,
                 )
-            except _StaleAuthorityRepaired:
+            except StaleAuthorityRepaired as repair:
                 # Commit the route repair before returning 404 to the stale approver.
-                repaired = True
+                repaired = repair
     except IntegrityError as exc:
         if is_receipt_conflict(exc):
             with Session(engine) as db, db.begin():
@@ -748,5 +766,5 @@ def record_decision(
         raise
 
     if repaired:
-        raise Inaccessible
+        raise repaired
     raise AssertionError("Unreachable")

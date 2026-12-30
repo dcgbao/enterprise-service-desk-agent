@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore
 
@@ -46,7 +46,7 @@ class Database:
                 "prepare_threshold": 0,
                 "row_factory": dict_row,
                 "connect_timeout": CHECKOUT_SECONDS,
-                "options": SAVER_OPTIONS,
+                "options": SAVER_OPTIONS + " -c statement_timeout=3000",
             },
             min_size=0,
             max_size=2,
@@ -69,7 +69,8 @@ class Database:
         if not self._lock_slots.acquire(timeout=CHECKOUT_SECONDS):
             raise TimeoutError("No dedicated lock connection available")
         try:
-            with self._connect() as connection:
+            # No transaction cleanup runs when a dedicated session has dropped.
+            with closing(self._connect()) as connection:
                 connection.autocommit = True
                 yield connection
         finally:

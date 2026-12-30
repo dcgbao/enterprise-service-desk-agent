@@ -68,7 +68,12 @@ class ModelAdapter:
         self.transport = transport
 
     def extract(
-        self, turn: Turn, text: str, *, history: tuple[RequesterText, ...] = ()
+        self,
+        turn: Turn,
+        text: str,
+        *,
+        history: tuple[RequesterText, ...] = (),
+        prior_application: str | None = None,
     ) -> Result[IntakeProposal]:
         """Classify and extract together. History must be owned Requester messages only."""
         return self._run(
@@ -79,6 +84,7 @@ class ModelAdapter:
             prompts.INTAKE,
             self.settings.intake_prompt_version if self.settings else None,
             history=history,
+            prior_application=prior_application,
         )
 
     def grounded_answer(
@@ -112,6 +118,7 @@ class ModelAdapter:
         version=None,
         *,
         history=(),
+        prior_application=None,
         passages=None,
     ):
         settings = self.settings
@@ -207,7 +214,12 @@ class ModelAdapter:
                 if outcome == "success" and monotonic() < deadline:
                     if schema is IntakeResult:
                         value = validate_intake(
-                            self.engine, reservation.department, value, sources, deadline=deadline
+                            self.engine,
+                            reservation.department,
+                            value,
+                            sources,
+                            deadline=deadline,
+                            prior_application=prior_application,
                         )
                     elif schema is GroundedAnswer:
                         value.check_sources(passages)

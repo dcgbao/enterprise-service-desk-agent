@@ -228,6 +228,7 @@ def validate_intake(
     sources: tuple[RequesterText, ...],
     *,
     deadline: float = inf,
+    prior_application: str | None = None,
 ) -> IntakeProposal:
     facts = {}
     spans = {}
@@ -238,6 +239,17 @@ def validate_intake(
         if value is not None and (span := _locate(name, value, sources)):
             facts[name] = value
             spans[name] = span
+    # Check a level-only follow-up against the earlier application and its source span.
+    # Keep the parsed extraction unchanged for evaluation.
+    if (
+        parsed.intent == Intent.ACCESS
+        and parsed.application_name is None
+        and "level" in facts
+        and prior_application
+        and (span := _locate("application_name", prior_application, sources))
+    ):
+        facts["application_name"] = prior_application
+        spans["application_name"] = span
     priority = _priority(parsed, sources, facts, spans)
     if parsed.intent in {Intent.EQUIPMENT, Intent.ACCESS}:
         _catalog(engine, department, parsed.intent == Intent.EQUIPMENT, facts, spans, deadline)

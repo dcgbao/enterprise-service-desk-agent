@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, exists, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.db.models import Application, Approval, Conversation, Revision, Ticket, User, UserRole
 
@@ -29,6 +29,15 @@ class Inaccessible(Exception):
 
 class Conflict(Exception):
     """The authorized record no longer matches the requested operation."""
+
+
+def active_role(actor: Actor, role: Role):
+    account = aliased(User)
+    return exists(
+        select(account.id)
+        .join(UserRole, UserRole.user_id == account.id)
+        .where(account.id == actor.user_id, account.active, UserRole.role == role)
+    )
 
 
 def owned_conversations(actor: Actor):
@@ -185,6 +194,10 @@ _SUPPORT_ACTIONS = {
 }
 
 
+def support_actions(ticket: Ticket) -> frozenset[str]:
+    return frozenset(_SUPPORT_ACTIONS.get((ticket.category, ticket.status), ()))
+
+
 def require_support_action(
     actor: Actor, ticket: Ticket, action: str, revision: int, version: int
 ) -> None:
@@ -195,5 +208,5 @@ def require_support_action(
     ):
         raise Inaccessible
     require_version(ticket, revision, version)
-    if action not in _SUPPORT_ACTIONS.get((ticket.category, ticket.status), ()):
+    if action not in support_actions(ticket):
         raise Conflict

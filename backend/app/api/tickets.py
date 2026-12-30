@@ -5,12 +5,28 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
 
+from app.api.approvals import ApprovalDetailResponse
 from app.api.auth import current_actor
-from app.services.authorization import Actor
+from app.services.approvals import get_ticket_approval
+from app.services.authorization import Actor, Inaccessible
 from app.services.intake import InvalidInput, confirm_and_create
 from app.services.receipts import validate_idempotency_key
+from app.services.ticket_views import (
+    TicketDetail,
+    TicketSummary,
+    TicketView,
+    get_ticket,
+    list_tickets,
+)
 
 router = APIRouter(prefix="/api/tickets")
 
@@ -51,6 +67,32 @@ def _require_idempotency_key(request: Request) -> str:
         raise InvalidInput(str(exc)) from None
 
 
+@router.get("")
+def ticket_list(
+    request: Request,
+    actor: Annotated[Actor, Depends(current_actor)],
+    view: TicketView = "requester",
+) -> list[TicketSummary]:
+    return list_tickets(request.app.state.database.engine, actor, view)
+
+
+@router.get("/{ticket_id}")
+def ticket_detail(
+    ticket_id: UUID,
+    request: Request,
+    actor: Annotated[Actor, Depends(current_actor)],
+    view: Literal["requester", "support", "approval"] | None = None,
+) -> TicketDetail | ApprovalDetailResponse:
+    engine = request.app.state.database.engine
+    if view != "approval":
+        try:
+            return get_ticket(engine, actor, ticket_id, view)
+        except Inaccessible:
+            if view is not None:
+                raise
+    return ApprovalDetailResponse.from_view(get_ticket_approval(engine, actor, ticket_id))
+
+
 @router.post("", response_model=ConfirmTicketResponse)
 def create_ticket(
     body: ConfirmTicketRequest,
@@ -69,4 +111,6 @@ def create_ticket(
         intent=body.intent,
         correlation_id=correlation_id,
     )
+    if result.snapshot.get("approval_id"):
+        request.app.state.recovery.handoff(result.snapshot["approval_id"], correlation_id)
     return JSONResponse(content=result.snapshot, status_code=result.http_status)

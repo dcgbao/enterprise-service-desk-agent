@@ -255,7 +255,8 @@ def test_equipment_vertical_slice_approve_start_complete_and_replays(client, pos
         assert ticket.fulfillment_started_at is None
         assert approval.decision == "approved"
         assert approval.decided_at is not None
-        assert approval.workflow_consumed_at is None
+        # T09 ends at support handoff, before manual work starts.
+        assert approval.workflow_consumed_at is not None
 
     # Assigned Support User starts fulfillment.
     sup_csrf = sign_in(client, passwords, "demo.support")

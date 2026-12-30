@@ -12,6 +12,7 @@ from app.api.auth import current_actor
 from app.services.approvals import (
     MAX_REASON_LENGTH,
     ApprovalView,
+    StaleAuthorityRepaired,
     get_assigned_approval,
     list_assigned_approvals,
     record_decision,
@@ -142,15 +143,22 @@ def decide_approval(
 ) -> JSONResponse:
     idempotency_key = _require_idempotency_key(request)
     correlation_id = getattr(request.state, "correlation_id", None)
-    result = record_decision(
-        request.app.state.database.engine,
-        actor,
-        approval_id=approval_id,
-        decision=body.decision,
-        revision=body.revision,
-        ticket_version=body.ticket_version,
-        reason=body.reason,
-        idempotency_key=idempotency_key,
-        correlation_id=correlation_id,
-    )
+    try:
+        result = record_decision(
+            request.app.state.database.engine,
+            actor,
+            approval_id=approval_id,
+            decision=body.decision,
+            revision=body.revision,
+            ticket_version=body.ticket_version,
+            reason=body.reason,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+    except StaleAuthorityRepaired as repair:
+        if repair.replacement:
+            request.app.state.recovery.handoff(repair.replacement, correlation_id)
+        raise
+    if result.snapshot.get("approval_id"):
+        request.app.state.recovery.handoff(result.snapshot["approval_id"], correlation_id)
     return JSONResponse(content=result.snapshot, status_code=result.http_status)

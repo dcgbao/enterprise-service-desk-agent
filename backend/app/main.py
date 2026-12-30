@@ -11,16 +11,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.ai.adapter import ModelAdapter
+from app.ai.intake import Intake
 from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
+from app.api.conversations import router as conversations_router
 from app.api.health import router as health_router
 from app.api.support_actions import router as support_actions_router
 from app.api.tickets import router as tickets_router
-from app.config import load_settings
+from app.config import load_model_settings, load_settings
 from app.db.connections import Database
 from app.services.authorization import Conflict, Inaccessible
 from app.services.credentials import LoginThrottle, dummy_hash
 from app.services.intake import InvalidInput
+from app.services.recovery import ApprovalRecovery
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +38,15 @@ def create_app() -> FastAPI:
             dummy_hash()
         with Database(settings) as database:
             app.state.database = database
-            yield
+            if not settings.browser_origin:
+                yield
+                return
+            app.state.intake = Intake(
+                database, ModelAdapter(database.engine, load_model_settings()), settings.graph_steps
+            )
+            app.state.recovery = ApprovalRecovery(database)
+            async with app.state.recovery.running():
+                yield
 
     app = FastAPI(
         lifespan=lifespan,
@@ -48,6 +60,7 @@ def create_app() -> FastAPI:
     if settings.browser_origin:
         app.state.login_throttle = LoginThrottle()
         app.include_router(auth_router)
+        app.include_router(conversations_router)
         app.include_router(tickets_router)
         app.include_router(approvals_router)
         app.include_router(support_actions_router)

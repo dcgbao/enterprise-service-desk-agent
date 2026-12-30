@@ -61,4 +61,6 @@ def perform_support_action(
         idempotency_key=idempotency_key,
         correlation_id=correlation_id,
     )
+    if result.snapshot["result_code"] == "reapproval_required":
+        request.app.state.recovery.handoff(result.snapshot["approval_id"], correlation_id)
     return JSONResponse(content=result.snapshot, status_code=result.http_status)

@@ -1,0 +1,79 @@
+# T09 conversation API
+
+Use the authenticated session, exact browser Origin and CSRF header described in
+[AUTHENTICATION.md](AUTHENTICATION.md). Render messages as untrusted plain text.
+The server derives identity, thread keys and resume commands.
+
+1. Send `POST /api/conversations` with a new `Idempotency-Key` and an empty object.
+   Retry with the original key. The 201 response gives the conversation ID and creation
+   time. `GET /api/conversations` lists the requester's conversations.
+2. Load `GET /api/conversations/{id}` for ordered messages, citations, draft, gaps,
+   phase, version and allowed actions. The first turn uses `collecting` and version 0.
+3. Send `POST /api/conversations/{id}/turns` with a new UUID per requester input.
+   For example, a first message could be
+
+   ```json
+   {
+     "turn_id": "cd4d88f0-6ac1-40b1-8391-2592274f4d01",
+     "phase": "collecting",
+     "draft_version": 0,
+     "action": "text",
+     "text": "I need one headset for customer calls"
+   }
+   ```
+
+   The response contains just this turn's messages. Merge by sequence. For an
+   uncertain response, repeat the identical payload with the same turn ID. If
+   the owner's detail view offers `retry`, resend its `pending_input` unchanged.
+   After a completed failure, use a new turn. Refresh on 409. Retry later on 429.
+4. Use `clarification` with text to answer a question. Use `edit` with text to
+   supersede a preview, or `cancel` without text to close the conversation. Always
+   send the displayed phase and version. A replay returns a historical response,
+   so refresh the conversation before offering actions after a reconnect.
+5. On explicit confirmation of a ready preview, send `POST /api/tickets` with a
+   fresh `Idempotency-Key`, `conversation_id`, displayed `draft_version`, `confirmed`
+   set to true and `intent` set to `submit`. Retry that command with its original
+   key. Use the T07 decision and manual support APIs for the subsequent actions.
+
+## Recovery and boundaries
+
+PostgreSQL retains the draft, messages, deadline and counters independently of
+the graph. A turn with an uncertain model dispatch returns a recoverable outcome.
+Automatic questioning stops after three consecutive clarifications without progress.
+`GRAPH_STEPS` can lower the default limit of 16 graph steps per turn. The
+[model limits](MODELS.md) also apply.
+
+The worker checks up to ten current unconsumed approvals at startup and after
+each 15-second interval, continuing in UUID order. It can reconstruct waits and
+reconcile committed decisions without the original HTTP session. Equipment
+approval ends at support handoff. T07 revalidates authority before fulfillment.
+
+Software intake saves details. Guidance, citations, resolution feedback and
+escalation remain for T14. A feedback command has no eligible wait yet and
+returns 409. Approved access stays unconsumed pending T15 grant execution.
+
+## Ticket reads for T10
+
+An owned conversation's detail response includes `ticket_id` once submission creates
+a ticket. The field is null before submission or when confirmation reports existing
+access. Historical turn responses keep their original snapshot.
+
+- `GET /api/tickets?view=requester` lists the signed-in Requester's own tickets.
+  `view=support` lists tickets assigned to the signed-in Support User. The default
+  is `requester`. Lists sort by most recent update, then ticket ID.
+- `GET /api/tickets/{ticket_id}?view=requester` and `?view=support` use the same
+  scopes for detail. `?view=approval` returns the same projection as
+  `GET /api/approvals/{approval_id}` for the current, non-invalidated approval
+  under the signed-in Approver's current authority. Without a detail view,
+  the server checks ownership, assignment, then approval in that order.
+  Inaccessible IDs return 404.
+- Ticket summaries include `view`, `ticket_id`, `category`, `status`, `revision`,
+  `ticket_version`, `priority`, `response_due_at`, `disposition_due_at`, `updated_at`
+  and `allowed_actions`. Detail adds request fields and `allocated_asset_tags` for
+  the current revision. The timeline is ordered chronologically and includes
+  `occurred_at`, `revision`, `action`, `from_status`, `to_status` and `public_note`.
+- Support actions currently offered are `start` for approved equipment and
+  `complete` for equipment in progress. These are state-based hints. The support
+  endpoint rechecks the version, approval and assignment before acting.
+  The approval projection offers `approve` and `reject` while actionable.
+  Requester ticket edits belong to T16.

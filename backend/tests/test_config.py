@@ -90,3 +90,29 @@ def test_initializer_requires_separate_credentials_and_verified_rds_tls(override
     with pytest.raises(ValidationError) as error:
         InitSettings(**(values | override))
     assert "sentinel" not in str(error.value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", 16), ("3", 3)])
+def test_graph_steps_defaults_for_empty_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://desk_runtime:fixture@db/desk")
+    monkeypatch.setenv("GRAPH_STEPS", value)
+    assert create_app().state.settings.graph_steps == expected
+
+
+@pytest.mark.parametrize("value", ["0", "17", "graph-input-sentinel"])
+def test_invalid_graph_steps_has_sanitized_diagnostic(monkeypatch, value):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://desk_runtime:fixture@db/desk")
+    monkeypatch.setenv("GRAPH_STEPS", value)
+    with pytest.raises(RuntimeError, match="GRAPH_STEPS must be an integer from 1 to 16") as exc:
+        create_app()
+    assert "fixture" not in str(exc.value)
+    assert "graph-input-sentinel" not in str(exc.value)
+
+
+def test_empty_graph_steps_does_not_ignore_invalid_origin(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://desk_runtime:fixture@db/desk")
+    monkeypatch.setenv("GRAPH_STEPS", "")
+    monkeypatch.setenv("BROWSER_ORIGIN", "http://origin-sentinel.invalid")
+    with pytest.raises(RuntimeError, match="BROWSER_ORIGIN must be") as exc:
+        create_app()
+    assert "origin-sentinel" not in str(exc.value)

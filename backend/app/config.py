@@ -9,6 +9,7 @@ from pydantic import (
     PostgresDsn,
     SecretStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -24,14 +25,21 @@ class Settings(BaseSettings):
     rds_endpoint: str | None = None
     # Health-only deployments can start without exposing authentication routes.
     browser_origin: str | None = None
+    graph_steps: int = Field(default=16, ge=1, le=16)
 
-    @model_validator(mode="after")
-    def validate_browser_origin(self) -> Self:
-        if self.browser_origin is None:
-            return self
-        url = HttpUrl(self.browser_origin)
+    @field_validator("graph_steps", mode="before")
+    @classmethod
+    def default_graph_steps(cls, value):
+        return cls.model_fields["graph_steps"].default if value == "" else value
+
+    @field_validator("browser_origin")
+    @classmethod
+    def validate_browser_origin(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        url = HttpUrl(value)
         if (
-            str(url) != self.browser_origin + "/"
+            str(url) != value + "/"
             or url.path != "/"
             or url.username is not None
             or url.password is not None
@@ -41,13 +49,13 @@ class Settings(BaseSettings):
             or (
                 url.scheme == "http"
                 and (
-                    self.rds_endpoint is not None
+                    info.data.get("rds_endpoint") is not None
                     or url.host not in {"127.0.0.1", "localhost", "[::1]"}
                 )
             )
         ):
             raise ValueError("Expected a canonical HTTPS origin or local loopback HTTP origin")
-        return self
+        return value
 
     @property
     def secure_cookie(self) -> bool:
@@ -114,13 +122,24 @@ class Settings(BaseSettings):
 def load_settings() -> Settings:
     try:
         return Settings()
-    except ValidationError:
-        raise RuntimeError(
-            "Invalid configuration. Set DATABASE_URL to a PostgreSQL URL "
-            "with one host, desk_runtime credentials and a database. For RDS use "
-            "the RDS endpoint, sslmode=verify-full, the packaged RDS CA and gssencmode=disable. "
-            "BROWSER_ORIGIN must be one HTTPS origin or local loopback HTTP origin."
-        ) from None
+    except ValidationError as exc:
+        locations = {
+            error["loc"] for error in exc.errors(include_input=False, include_context=False)
+        }
+        hints = []
+        if () in locations or ("database_url",) in locations:
+            hints.append(
+                "Set DATABASE_URL to a PostgreSQL URL with one host, desk_runtime credentials "
+                "and a database. For RDS use the RDS endpoint, sslmode=verify-full, "
+                "the packaged RDS CA and gssencmode=disable."
+            )
+        if ("browser_origin",) in locations:
+            hints.append("BROWSER_ORIGIN must be one HTTPS origin or local loopback HTTP origin.")
+        if ("graph_steps",) in locations:
+            hints.append("GRAPH_STEPS must be an integer from 1 to 16. The default is 16.")
+        raise RuntimeError("Invalid configuration. " + " ".join(hints)) from None
+    except SettingsError:
+        raise RuntimeError("Unable to load application configuration.") from None
 
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1"
