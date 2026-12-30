@@ -1,9 +1,18 @@
-from typing import Self
+from decimal import Decimal
+from typing import Annotated, Literal, Self
 
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
-from pydantic import Field, HttpUrl, PostgresDsn, ValidationError, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import (
+    Field,
+    HttpUrl,
+    PostgresDsn,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 RDS_CA_PATH = "/etc/ssl/certs/aws-rds.pem"
 
@@ -112,3 +121,83 @@ def load_settings() -> Settings:
             "the RDS endpoint, sslmode=verify-full, the packaged RDS CA and gssencmode=disable. "
             "BROWSER_ORIGIN must be one HTTPS origin or local loopback HTTP origin."
         ) from None
+
+
+OPENAI_ENDPOINT = "https://api.openai.com/v1"
+PositiveDecimal = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=10)]
+
+
+class ModelSettings(BaseSettings):
+    """Load separately so provider configuration never gates deterministic routes."""
+
+    model_config = SettingsConfigDict(hide_input_in_errors=True, frozen=True, env_ignore_empty=True)
+
+    openai_api_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    chat_model: Literal["gpt-5.4-mini-2026-03-17"] = "gpt-5.4-mini-2026-03-17"
+    embedding_model: Literal["text-embedding-3-small"] = "text-embedding-3-small"
+    embedding_dimensions: int = Field(default=1536, ge=1536, le=1536)
+    structured_method: Literal["json_schema"] = "json_schema"
+    intake_prompt_version: Literal["intake-v1"] = "intake-v1"
+    grounding_prompt_version: Literal["grounding-v1"] = "grounding-v1"
+
+    message_chars: int = Field(default=4000, gt=0, le=4000)
+    model_input_tokens: int = Field(default=6000, gt=0, le=6000)
+    chat_output_tokens: int = Field(default=1200, gt=0, le=1200)
+    provider_attempts: int = Field(default=12, gt=0, le=12)
+    provider_retries: int = Field(default=1, ge=0, le=1)
+    provider_timeout_seconds: float = Field(default=12, gt=0, le=12)
+    turn_seconds: float = Field(default=45, gt=0, le=45)
+    user_attempts_per_minute: int = Field(default=24, gt=0, le=24)
+
+    # USD per million tokens. Unknown prices and zero spending permission block calls.
+    chat_input_rate: PositiveDecimal | None = None
+    chat_output_rate: PositiveDecimal | None = None
+    embedding_input_rate: PositiveDecimal | None = None
+    daily_model_budget: PositiveDecimal | None = None
+
+    def chat(self, timeout: float, http_client):
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=self.chat_model,
+            api_key=self.openai_api_key,
+            base_url=OPENAI_ENDPOINT,
+            openai_proxy=None,
+            max_retries=0,
+            timeout=timeout,
+            max_completion_tokens=self.chat_output_tokens,
+            reasoning_effort="none",
+            use_responses_api=False,
+            store=False,
+            cache=False,
+            disable_streaming=True,
+            verbose=False,
+            http_client=http_client,
+        )
+
+    def embeddings(self, timeout: float, http_client):
+        from langchain_openai import OpenAIEmbeddings
+
+        return OpenAIEmbeddings(
+            model=self.embedding_model,
+            dimensions=self.embedding_dimensions,
+            api_key=self.openai_api_key,
+            base_url=OPENAI_ENDPOINT,
+            openai_proxy=None,
+            max_retries=0,
+            timeout=timeout,
+            check_embedding_ctx_length=False,
+            http_client=http_client,
+        )
+
+
+def load_model_settings() -> ModelSettings | None:
+    """Disable model work on configuration failure. Never surface settings exceptions."""
+    try:
+        settings = ModelSettings()
+    except (SettingsError, OSError, ValueError, RuntimeError):
+        return None
+    key = settings.openai_api_key
+    if not key or any(not 33 <= ord(ch) <= 126 for ch in key.get_secret_value()):
+        return None
+    return settings

@@ -169,7 +169,7 @@ def _parse_uuid(value: Any, *, detail: str) -> UUID:
     raise InvalidInput(detail)
 
 
-def _parse_quantity(value: Any) -> int:
+def validate_quantity(value: Any) -> int:
     if type(value) is not int or not 1 <= value <= 5:
         raise InvalidInput("Quantity must be an integer between 1 and 5")
     return value
@@ -508,7 +508,7 @@ def _confirm_and_create_tx(
 
     if category == Category.EQUIPMENT:
         item_id = _parse_uuid(fields.get("item_id"), detail="Valid equipment item is required")
-        quantity = _parse_quantity(fields.get("quantity"))
+        quantity = validate_quantity(fields.get("quantity"))
         justification = _require_nonblank_str(
             fields.get("justification"), detail="Business justification is required"
         )

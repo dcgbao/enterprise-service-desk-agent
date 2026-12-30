@@ -37,3 +37,7 @@ coverage/
 .AppleDouble
 ._*
 __MACOSX/
+
+# IDE configuration
+.vscode/
+.idea/
