@@ -11,8 +11,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.support_actions import router as support_actions_router
 from app.api.tickets import router as tickets_router
 from app.config import load_settings
 from app.db.connections import Database
@@ -47,6 +49,8 @@ def create_app() -> FastAPI:
         app.state.login_throttle = LoginThrottle()
         app.include_router(auth_router)
         app.include_router(tickets_router)
+        app.include_router(approvals_router)
+        app.include_router(support_actions_router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
