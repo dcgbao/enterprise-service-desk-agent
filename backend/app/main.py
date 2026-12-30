@@ -13,10 +13,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.tickets import router as tickets_router
 from app.config import load_settings
 from app.db.connections import Database
 from app.services.authorization import Conflict, Inaccessible
 from app.services.credentials import LoginThrottle, dummy_hash
+from app.services.intake import InvalidInput
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +46,16 @@ def create_app() -> FastAPI:
     if settings.browser_origin:
         app.state.login_throttle = LoginThrottle()
         app.include_router(auth_router)
+        app.include_router(tickets_router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
         # The default error body can include raw submitted credentials.
         return JSONResponse({"detail": "Invalid request"}, status_code=422)
+
+    @app.exception_handler(InvalidInput)
+    async def invalid_domain_input(request: Request, exc: InvalidInput):
+        return JSONResponse({"detail": exc.detail}, status_code=422)
 
     @app.exception_handler(Inaccessible)
     async def inaccessible(request: Request, exc: Inaccessible):
@@ -66,6 +73,8 @@ def create_app() -> FastAPI:
         }:
             return await call_next(request)
         started = monotonic()
+        correlation_id = uuid4()
+        request.state.correlation_id = correlation_id
         error_class = None
         origins = request.headers.getlist("origin")
         write = request.method not in {"GET", "HEAD", "OPTIONS"}
@@ -94,7 +103,7 @@ def create_app() -> FastAPI:
                 json.dumps(
                     {
                         "timestamp": datetime.now(UTC).isoformat(),
-                        "correlation_id": str(uuid4()),
+                        "correlation_id": str(correlation_id),
                         "route": getattr(request.scope.get("route"), "path", None),
                         "actor_id": str(request.state.actor_id)
                         if hasattr(request.state, "actor_id")
