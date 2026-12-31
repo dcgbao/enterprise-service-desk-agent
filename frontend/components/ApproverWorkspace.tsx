@@ -5,8 +5,13 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, describeApiError } from "../lib/api";
 import {
+  FINAL_DISPOSITION_HELP,
+  FINAL_DISPOSITION_LABEL,
+  formatAccessLevel,
   formatCategory,
-  formatUtcTimestamp,
+  formatLocalTimestamp,
+  formatPriority,
+  formatTimeZoneNote,
   priorityTone,
   shortId,
   statusTone,
@@ -44,6 +49,8 @@ export function ApproverWorkspace() {
     }
   }, [user, loadQueue]);
 
+  const timeZoneNote = formatTimeZoneNote();
+
   return (
     <div>
       <div className="page-header">
@@ -70,10 +77,23 @@ export function ApproverWorkspace() {
       )}
 
       <section className="card" aria-label="Pending approvals">
+        <div className="card-header">
+          <h2>Pending Revisions</h2>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {approvals.length} pending
+          </span>
+        </div>
         {loading ? (
           <div className="empty-state">Loading pending approvals...</div>
         ) : approvals.length === 0 ? (
-          <div className="empty-state">No pending approvals are currently assigned to you.</div>
+          <div className="empty-state">
+            <div className="empty-state-box">
+              <p className="empty-state-title">No pending approvals</p>
+              <p className="empty-state-desc">
+                All equipment and application access requests under your authority are up to date.
+              </p>
+            </div>
+          </div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -82,9 +102,9 @@ export function ApproverWorkspace() {
                   <th>Ticket</th>
                   <th>Requester</th>
                   <th>Category</th>
-                  <th>Request Summary</th>
-                  <th>Revision</th>
+                  <th>Request summary</th>
                   <th>Priority</th>
+                  <th title={FINAL_DISPOSITION_HELP}>{FINAL_DISPOSITION_LABEL}</th>
                   <th>Status</th>
                   <th></th>
                 </tr>
@@ -94,22 +114,28 @@ export function ApproverWorkspace() {
                   <tr key={item.approval_id}>
                     <td className="mono">#{shortId(item.ticket_id)}</td>
                     <td>{item.requester_display_name}</td>
-                    <td>{formatCategory(item.category)}</td>
+                    <td>
+                      <span className="category-tag">{formatCategory(item.category)}</span>
+                    </td>
                     <td>
                       {item.category === "equipment"
                         ? `${item.quantity ?? "—"} × ${item.item_name ?? "Equipment"}`
-                        : `${item.app_name ?? "Application"} (${item.level ?? "—"})`}
-                    </td>
-                    <td className="mono">
-                      Rev {item.revision} (v{item.ticket_version})
+                        : `${item.app_name ?? "Application"} (${formatAccessLevel(item.level)})`}
                     </td>
                     <td>
-                      <StatusBadge label={item.priority} tone={priorityTone(item.priority)} />
+                      <StatusBadge
+                        label={formatPriority(item.priority)}
+                        tone={priorityTone(item.priority)}
+                      />
+                    </td>
+                    <td className="mono" title={FINAL_DISPOSITION_HELP}>
+                      {formatLocalTimestamp(item.disposition_due_at, { includeTimeZone: false })}
                     </td>
                     <td>
                       <StatusBadge
                         label={item.ticket_status}
                         tone={statusTone(item.ticket_status)}
+                        dot
                       />
                     </td>
                     <td>
@@ -124,6 +150,7 @@ export function ApproverWorkspace() {
                 ))}
               </tbody>
             </table>
+            <div className="table-footnote">{timeZoneNote}</div>
           </div>
         )}
       </section>

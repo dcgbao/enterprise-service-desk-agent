@@ -79,6 +79,25 @@ def get_passage(engine: Engine, actor: Actor, chunk_id: UUID) -> Passage:
     return Passage.model_validate(row)
 
 
+def get_document_passage(engine: Engine, actor: Actor, slug: str, version: int) -> Passage:
+    """Resolve the opening passage of an authorized historical document version."""
+    with engine.begin() as db:
+        bound_statement(db, inf)
+        row = (
+            db.execute(
+                _permitted(actor)
+                .where(KnowledgeDocument.slug == slug, KnowledgeDocument.version == version)
+                .order_by(KnowledgeChunk.ordinal)
+                .limit(1)
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        raise Inaccessible
+    return Passage.model_validate(row)
+
+
 def search(adapter: ModelAdapter, turn: Turn, query: str) -> SearchResult:
     """Search one authorized requester turn. Retrieval count/refinement belong to callers."""
     engine = adapter.engine

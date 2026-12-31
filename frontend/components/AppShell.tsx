@@ -8,10 +8,16 @@ import { ApiError, defaultWorkspacePath, describeApiError } from "../lib/api";
 import { formatRole } from "../lib/format";
 import type { Role } from "../lib/types";
 import { useAuth } from "./AuthProvider";
-import { StatusBadge } from "./StatusBadge";
 
 interface SignInViewProps {
   onSignedIn?: (roles: readonly Role[]) => void;
+}
+
+function userInitials(displayName: string): string {
+  const parts = displayName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 export function SignInView({ onSignedIn }: SignInViewProps) {
@@ -50,8 +56,21 @@ export function SignInView({ onSignedIn }: SignInViewProps) {
   return (
     <div className="auth-center">
       <section className="auth-card" aria-labelledby="signin-heading">
+        <div className="auth-brand">
+          <span className="brand-mark brand-mark-lg" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <rect x="2" y="2.75" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M6.25 15.5h5.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M5.5 7h7M5.5 9.75h4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div>
+            <div className="auth-brand-title">Enterprise Service Desk</div>
+            <div className="auth-brand-sub">IT Operations &amp; Access Portal</div>
+          </div>
+        </div>
         <h1 id="signin-heading">Sign in</h1>
-        <p>Enterprise Service Desk Agent</p>
+        <p>Sign in with your corporate credentials to access your assigned workspaces.</p>
 
         {sessionNotice && (
           <div className="notice notice-warning" role="status" aria-live="polite">
@@ -145,7 +164,7 @@ export function AppShell({ requiredRole, children }: AppShellProps) {
     if (user.roles.includes("support")) {
       navItems.push({
         href: "/support",
-        label: "Support",
+        label: "IT Support",
         role: "support",
         active: pathname === "/support",
       });
@@ -154,38 +173,61 @@ export function AppShell({ requiredRole, children }: AppShellProps) {
 
   return (
     <div className="shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <header className="topbar">
         <div className="topbar-inner">
-          <Link href={user && !logoutActive ? defaultWorkspacePath(user.roles) : "/"} className="brand">
-            Enterprise Service Desk
-          </Link>
+          <div className="topbar-left">
+            <Link
+              href={user && !logoutActive ? defaultWorkspacePath(user.roles) : "/"}
+              className="brand"
+            >
+              <span className="brand-mark" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <rect x="1.5" y="2.5" width="13" height="9" rx="1.75" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M5.5 14h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  <path d="M5 6.5h6M5 9h3.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                </svg>
+              </span>
+              <span className="brand-text">
+                <span className="brand-title">Service Desk</span>
+                <span className="brand-env">IT Portal</span>
+              </span>
+            </Link>
 
-          {user && !logoutActive && (
-            <nav className="nav-links" aria-label="Workspaces">
-              {navItems.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="nav-link"
-                  aria-current={item.active ? "page" : undefined}
-                >
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
-          )}
+            {user && !logoutActive && (
+              <nav className="nav-links" aria-label="Workspaces">
+                {navItems.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className="nav-link"
+                    aria-current={item.active ? "page" : undefined}
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </nav>
+            )}
+          </div>
 
           {user && !logoutActive && (
             <div className="user-bar">
               <div className="user-meta">
+                <span className="user-avatar" aria-hidden="true">
+                  {userInitials(user.display_name)}
+                </span>
                 <span className="user-name">{user.display_name}</span>
                 {user.roles.map((role) => (
-                  <StatusBadge key={role} label={formatRole(role)} />
+                  <span key={role} className="role-pill">
+                    {formatRole(role)}
+                  </span>
                 ))}
               </div>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-topbar btn-sm"
                 onClick={() => void handleSignOut()}
                 disabled={logoutState !== "idle"}
               >
@@ -196,7 +238,7 @@ export function AppShell({ requiredRole, children }: AppShellProps) {
         </div>
       </header>
 
-      <main className="main-container">
+      <main id="main-content" className="main-container">
         {logoutState === "pending" ? (
           <div className="auth-center">
             <section className="auth-card" role="status" aria-live="polite">

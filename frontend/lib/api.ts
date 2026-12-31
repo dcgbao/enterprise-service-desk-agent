@@ -8,6 +8,9 @@ import type {
   ConversationView,
   CurrentUser,
   DisplayMessage,
+  KnowledgePassage,
+  ReviseTicketRequest,
+  RevisionResponse,
   Role,
   SupportActionRequest,
   SupportActionResponse,
@@ -412,5 +415,50 @@ export const api = {
         fetchImpl,
       },
     );
+  },
+
+  reviseTicket(
+    ticketId: string,
+    payload: ReviseTicketRequest,
+    csrfToken: string,
+    idempotencyKey: string,
+    fetchImpl?: typeof fetch,
+  ): Promise<RevisionResponse> {
+    return requestJson<RevisionResponse>(`/api/tickets/${encodeURIComponent(ticketId)}`, {
+      method: "PATCH",
+      body: payload,
+      csrfToken,
+      idempotencyKey,
+      fetchImpl,
+    });
+  },
+
+  getKnowledgeChunk(chunkId: string, fetchImpl?: typeof fetch): Promise<KnowledgePassage> {
+    return requestJson<KnowledgePassage>(`/api/kb/chunks/${encodeURIComponent(chunkId)}`, {
+      fetchImpl,
+    });
+  },
+
+  getKnowledgeDocument(
+    slug: string,
+    version: number,
+    fetchImpl?: typeof fetch,
+  ): Promise<KnowledgePassage> {
+    return requestJson<KnowledgePassage>(
+      `/api/kb/documents/${encodeURIComponent(slug)}/versions/${encodeURIComponent(String(version))}`,
+      { fetchImpl },
+    );
+  },
+
+  resolveCitation(ref: string, fetchImpl?: typeof fetch): Promise<KnowledgePassage> {
+    const trimmed = ref.trim();
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+      return api.getKnowledgeChunk(trimmed, fetchImpl);
+    }
+    const docMatch = /^([a-z0-9][a-z0-9-]{0,127})#v([1-9]\d*)$/.exec(trimmed);
+    if (docMatch) {
+      return api.getKnowledgeDocument(docMatch[1], Number.parseInt(docMatch[2], 10), fetchImpl);
+    }
+    return Promise.reject(new ApiError(404, "Citation reference cannot be resolved."));
   },
 };

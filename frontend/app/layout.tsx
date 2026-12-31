@@ -6,7 +6,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Enterprise Service Desk Agent",
-  description: "Authenticated IT service desk intake, approvals, and equipment fulfillment.",
+  description:
+    "Authenticated IT service desk for software troubleshooting, equipment requests, application access, approvals, and support fulfillment.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

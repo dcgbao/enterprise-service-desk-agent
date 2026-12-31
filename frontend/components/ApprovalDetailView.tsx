@@ -5,14 +5,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, describeApiError, generateIdempotencyKey } from "../lib/api";
 import {
+  formatAccessLevel,
   formatCategory,
-  formatUtcTimestamp,
+  formatDecision,
+  formatLocalTimestamp,
+  formatPriority,
+  formatPriorityDescription,
+  formatTimeZoneNote,
   priorityTone,
   shortId,
   statusTone,
 } from "../lib/format";
 import type { ApprovalAction, ApprovalDetail } from "../lib/types";
 import { useAuth } from "./AuthProvider";
+import { ServiceTargetsPanel } from "./ServiceTargetsPanel";
 import { StatusBadge } from "./StatusBadge";
 
 export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
@@ -124,7 +130,7 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
         if (refreshed) {
           setBanner({
             tone: "warning",
-            text: "This approval or ticket version changed before your decision was recorded. The latest revision details have been loaded.",
+            text: "This request changed before your decision was recorded. The latest revision details have been loaded.",
           });
         }
       } else {
@@ -140,6 +146,7 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
 
   const canApprove = !loading && !loadFailed && (detail?.allowed_actions.includes("approve") ?? false);
   const canReject = !loading && !loadFailed && (detail?.allowed_actions.includes("reject") ?? false);
+  const timeZoneNote = formatTimeZoneNote();
 
   return (
     <div>
@@ -214,16 +221,20 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                 <StatusBadge
                   label={detail.ticket_status}
                   tone={statusTone(detail.ticket_status)}
+                  dot
                 />
-                <StatusBadge label={detail.priority} tone={priorityTone(detail.priority)} />
+                <StatusBadge
+                  label={formatPriority(detail.priority)}
+                  tone={priorityTone(detail.priority)}
+                />
               </div>
             </div>
             <div className="card-body">
               <dl className="kv-list">
-                <dt>Approval ID</dt>
-                <dd className="mono">{detail.approval_id}</dd>
                 <dt>Ticket ID</dt>
                 <dd className="mono">{detail.ticket_id}</dd>
+                <dt>Approval ID</dt>
+                <dd className="mono">{detail.approval_id}</dd>
                 <dt>Requester</dt>
                 <dd>{detail.requester_display_name}</dd>
                 <dt>Category</dt>
@@ -240,23 +251,33 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                     <dt>Application</dt>
                     <dd>{detail.app_name ?? "—"}</dd>
                     <dt>Access level</dt>
-                    <dd>{detail.level ?? "—"}</dd>
+                    <dd>{formatAccessLevel(detail.level)}</dd>
                   </>
                 )}
                 <dt>Business justification</dt>
                 <dd>{detail.justification}</dd>
-                <dt>Revision / Version</dt>
-                <dd className="mono">
-                  Rev {detail.revision} (current Rev {detail.current_rev}) · Ticket v
-                  {detail.ticket_version}
+                <dt>Request revision</dt>
+                <dd>
+                  Revision {detail.revision}
+                  {detail.revision !== detail.current_rev
+                    ? ` (superseded by Revision ${detail.current_rev})`
+                    : ""}
                 </dd>
-                <dt>Response SLA target</dt>
-                <dd className="mono">{formatUtcTimestamp(detail.response_due_at)}</dd>
-                <dt>Disposition SLA target</dt>
-                <dd className="mono">{formatUtcTimestamp(detail.disposition_due_at)}</dd>
+                <dt>Priority</dt>
+                <dd>
+                  <StatusBadge
+                    label={formatPriority(detail.priority)}
+                    tone={priorityTone(detail.priority)}
+                  />
+                  <div className="field-hint">{formatPriorityDescription(detail.priority)}</div>
+                </dd>
                 <dt>Decision status</dt>
                 <dd>
-                  <StatusBadge label={detail.decision} tone={statusTone(detail.decision)} />
+                  <StatusBadge
+                    label={formatDecision(detail.decision)}
+                    tone={statusTone(detail.decision)}
+                    dot
+                  />
                 </dd>
                 {detail.decision_reason && (
                   <>
@@ -267,17 +288,28 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                 {detail.decided_at && (
                   <>
                     <dt>Decided at</dt>
-                    <dd className="mono">{formatUtcTimestamp(detail.decided_at)}</dd>
+                    <dd className="mono">
+                      {formatLocalTimestamp(detail.decided_at, { includeTimeZone: false })}
+                    </dd>
                   </>
                 )}
                 {detail.invalidated_at && (
                   <>
                     <dt>Invalidated at</dt>
-                    <dd className="mono">{formatUtcTimestamp(detail.invalidated_at)}</dd>
+                    <dd className="mono">
+                      {formatLocalTimestamp(detail.invalidated_at, { includeTimeZone: false })}
+                    </dd>
                   </>
                 )}
               </dl>
+
+              <ServiceTargetsPanel
+                responseDueAt={detail.response_due_at}
+                dispositionDueAt={detail.disposition_due_at}
+                status={detail.ticket_status}
+              />
             </div>
+            <div className="table-footnote">{timeZoneNote}</div>
           </section>
 
           <aside className="card" aria-label="Approval decision">
@@ -310,7 +342,7 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                         onClick={() => void handleDecision("approve")}
                         disabled={submitting !== null}
                       >
-                        {submitting === "approve" ? "Approving..." : "Approve"}
+                        {submitting === "approve" ? "Approving..." : "Approve request"}
                       </button>
                     )}
                     {canReject && (
@@ -321,7 +353,7 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                         onClick={() => void handleDecision("reject")}
                         disabled={submitting !== null}
                       >
-                        {submitting === "reject" ? "Rejecting..." : "Reject"}
+                        {submitting === "reject" ? "Rejecting..." : "Reject request"}
                       </button>
                     )}
                   </div>
@@ -332,7 +364,7 @@ export function ApprovalDetailView({ approvalId }: { approvalId: string }) {
                     ? "This approval has been superseded or invalidated. No further decision can be recorded."
                     : detail.revision !== detail.current_rev
                       ? "This approval belongs to a prior revision. Review the latest pending approval in your queue."
-                      : `Decision recorded (${detail.decision}). No further action is available on this approval.`}
+                      : `Decision recorded (${formatDecision(detail.decision)}). No further action is available on this approval.`}
                 </p>
               )}
             </div>

@@ -15,36 +15,101 @@ import {
   shouldRefreshAfterTurn,
 } from "../lib/api";
 import {
+  FINAL_DISPOSITION_HELP,
+  FINAL_DISPOSITION_LABEL,
+  FIRST_RESPONSE_HELP,
+  SLA_SECTION_LABEL,
+  deriveConversationTitle,
+  formatAccessLevel,
   formatCategory,
+  formatCitationChipLabel,
+  formatDurationHours,
   formatFieldName,
+  formatLocalTimestamp,
   formatPhase,
-  formatUtcTimestamp,
+  formatPriority,
+  formatPriorityDescription,
+  formatTimeZoneNote,
+  getLocalTimeZoneLabel,
+  isTerminalTicketStatus,
+  parseCitationRef,
   priorityTone,
   shortId,
   statusTone,
 } from "../lib/format";
 import type {
+  Category,
   ConfirmTicketResponse,
   ConversationInfo,
   ConversationView,
+  DraftPhase,
+  KnowledgePassage,
   TicketSummary,
   TurnRequest,
 } from "../lib/types";
 import { useAuth } from "./AuthProvider";
+import { CitationInspector } from "./CitationInspector";
 import { StatusBadge } from "./StatusBadge";
 
 type RequesterSection = "intake" | "tickets";
+type CategoryFilter = "all" | Category;
+
+const NORMAL_OUTCOMES = new Set([
+  "preview",
+  "clarify",
+  "guidance",
+  "escalation_offer",
+  "resolved",
+  "cancelled",
+  "out_of_scope",
+  "closed",
+]);
+
+const REQUEST_SUGGESTIONS: readonly {
+  category: Category;
+  kicker: string;
+  title: string;
+  prompt: string;
+}[] = [
+  {
+    category: "software",
+    kicker: "Software",
+    title: "Troubleshoot an app error",
+    prompt: "Desktop Sync Client shows error SYNC-4018 on macOS 15.",
+  },
+  {
+    category: "equipment",
+    kicker: "Equipment",
+    title: "Request hardware (1–5 units)",
+    prompt: "I need 1 headset for daily customer calls.",
+  },
+  {
+    category: "access",
+    kicker: "Access",
+    title: "Request application access",
+    prompt: "I need read-only access to Analytics Portal for quarterly reporting.",
+  },
+];
 
 export function RequesterWorkspace() {
   const { user, handleUnauthorized } = useAuth();
   const searchParams = useSearchParams();
   const queryConvId = searchParams.get("conversation");
-  const activeSection: RequesterSection = searchParams.get("tab") === "tickets" ? "tickets" : "intake";
+  const activeSection: RequesterSection =
+    searchParams.get("tab") === "tickets" ? "tickets" : "intake";
 
   const [conversations, setConversations] = useState<ConversationInfo[]>([]);
+  const [conversationMeta, setConversationMeta] = useState<
+    Record<string, { title: string; phase: DraftPhase; category: Category | null }>
+  >({});
   const [selectedId, setSelectedId] = useState<string | null>(queryConvId);
   const [conversation, setConversation] = useState<ConversationView | null>(null);
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [selectedCitationId, setSelectedCitationId] = useState<string | null>(null);
+  const [citationMeta, setCitationMeta] = useState<Record<string, KnowledgePassage>>({});
+  const [unresolvedCitations, setUnresolvedCitations] = useState<Record<string, true>>({});
+  const fetchedCitationsRef = useRef<Set<string>>(new Set());
 
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -71,6 +136,18 @@ export function RequesterWorkspace() {
   const createKeyRef = useRef<string | null>(null);
   const confirmKeysRef = useRef<Map<string, string>>(new Map());
   const pendingTurnRef = useRef<{ conversationId: string; request: TurnRequest } | null>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const rememberConversationMeta = useCallback((view: ConversationView) => {
+    setConversationMeta((prev) => ({
+      ...prev,
+      [view.conversation_id]: {
+        title: deriveConversationTitle(view),
+        phase: view.phase,
+        category: view.draft?.category ?? null,
+      },
+    }));
+  }, []);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -113,6 +190,7 @@ export function RequesterWorkspace() {
           return false;
         }
         setConversation(view);
+        rememberConversationMeta(view);
         setEditMode(false);
         setEditText("");
         if (!view.allowed_actions.includes("retry")) {
@@ -168,6 +246,7 @@ export function RequesterWorkspace() {
       setConversation(null);
       setLoadingDetail(true);
       setSubmittedResult(null);
+      setSelectedCitationId(null);
       setEditMode(false);
     }
   }, [queryConvId]);
@@ -188,6 +267,52 @@ export function RequesterWorkspace() {
     }
     void loadConversationDetail(selectedId);
   }, [user, selectedId, loadConversationDetail]);
+
+  useEffect(() => {
+    if (!user || !conversation) return;
+    const allIds = Array.from(
+      new Set(conversation.messages.flatMap((msg) => msg.citations)),
+    ).filter((id) => !fetchedCitationsRef.current.has(id));
+    if (allIds.length === 0) return;
+    const resolvable: string[] = [];
+    const immediatelyUnresolved: Record<string, true> = {};
+    for (const id of allIds) {
+      fetchedCitationsRef.current.add(id);
+      if (parseCitationRef(id).kind === "unresolvable") {
+        immediatelyUnresolved[id] = true;
+      } else {
+        resolvable.push(id);
+      }
+    }
+    if (Object.keys(immediatelyUnresolved).length > 0) {
+      setUnresolvedCitations((prev) => ({ ...prev, ...immediatelyUnresolved }));
+    }
+    if (resolvable.length === 0) return;
+    let active = true;
+    void Promise.allSettled(
+      resolvable.map(async (ref) => ({ ref, passage: await api.resolveCitation(ref) })),
+    ).then((results) => {
+      if (!active) return;
+      const updates: Record<string, KnowledgePassage> = {};
+      const failed: Record<string, true> = {};
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") {
+          updates[res.value.ref] = res.value.passage;
+        } else {
+          failed[resolvable[idx]] = true;
+        }
+      });
+      if (Object.keys(updates).length > 0) {
+        setCitationMeta((prev) => ({ ...prev, ...updates }));
+      }
+      if (Object.keys(failed).length > 0) {
+        setUnresolvedCitations((prev) => ({ ...prev, ...failed }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user, conversation]);
 
   function selectConversation(id: string) {
     const action = decideConversationSelection(
@@ -212,6 +337,7 @@ export function RequesterWorkspace() {
     setConversation(null);
     setLoadingDetail(true);
     setSubmittedResult(null);
+    setSelectedCitationId(null);
     setBanner(null);
     setEditMode(false);
     setEditText("");
@@ -273,18 +399,26 @@ export function RequesterWorkspace() {
         return;
       }
 
-      setConversation((prev) =>
-        selectedIdRef.current === targetId ? mergeConversationTurn(prev, response) : prev,
-      );
+      setConversation((prev) => {
+        if (selectedIdRef.current !== targetId) return prev;
+        const merged = mergeConversationTurn(prev, response);
+        rememberConversationMeta(merged);
+        return merged;
+      });
       if (!response.pending_input && !response.allowed_actions.includes("retry")) {
         pendingTurnRef.current = null;
       }
-      if (response.outcome && !["preview", "clarify", "closed"].includes(response.outcome)) {
+      if (response.outcome === "resolved") {
+        setBanner({
+          tone: "success",
+          text: "Issue marked resolved. This conversation is closed and no ticket was created.",
+        });
+      } else if (response.outcome && !NORMAL_OUTCOMES.has(response.outcome)) {
         setBanner({
           tone: "warning",
           text: response.allowed_actions.includes("retry")
-            ? "The turn did not complete. Retry the pending message to continue."
-            : "The intake turn could not be completed automatically. Review the response and try again.",
+            ? "Your message did not finish processing. Retry to continue."
+            : "Your message could not be processed automatically. Review the reply and try again.",
         });
       }
     } catch (error) {
@@ -315,7 +449,8 @@ export function RequesterWorkspace() {
     if (!trimmed) return;
 
     const action =
-      activeConversation.draft !== null && activeConversation.allowed_actions.includes("clarification")
+      activeConversation.draft !== null &&
+      activeConversation.allowed_actions.includes("clarification")
         ? "clarification"
         : "text";
 
@@ -339,6 +474,31 @@ export function RequesterWorkspace() {
         };
 
     await dispatchTurn(turnRequest, isSamePending, () => setMessageText(""));
+  }
+
+  async function handleResolutionFeedback(resolved: boolean) {
+    if (!activeConversation || sendingTurn || confirming) return;
+    const existing = pendingTurnRef.current;
+    const isSamePending = Boolean(
+      existing &&
+        existing.conversationId === activeConversation.conversation_id &&
+        existing.request.action === "resolution_feedback" &&
+        existing.request.resolved === resolved &&
+        existing.request.draft_version === activeConversation.draft_version &&
+        existing.request.phase === activeConversation.phase,
+    );
+    const turnRequest: TurnRequest = isSamePending
+      ? existing!.request
+      : {
+          turn_id: generateIdempotencyKey(),
+          draft_version: activeConversation.draft_version,
+          phase: activeConversation.phase,
+          action: "resolution_feedback",
+          text: null,
+          resolved,
+        };
+
+    await dispatchTurn(turnRequest, isSamePending, () => {});
   }
 
   async function handleSubmitEdit(event: FormEvent<HTMLFormElement>) {
@@ -400,20 +560,22 @@ export function RequesterWorkspace() {
   }
 
   async function handleRetryPending() {
-    if (!activeConversation || !activeConversation.pending_input || sendingTurn || confirming) return;
+    if (!activeConversation || !activeConversation.pending_input || sendingTurn || confirming)
+      return;
     await dispatchTurn(activeConversation.pending_input, true, () => {});
   }
 
-  async function handleConfirmSubmit() {
+  async function handleConfirm(intent: "submit" | "escalate") {
     if (!user || !activeConversation || confirming || sendingTurn) return;
     const targetId = activeConversation.conversation_id;
     const targetVersion = activeConversation.draft_version;
+    const category = activeConversation.draft?.category ?? null;
     if (selectedIdRef.current !== targetId) return;
 
     setConfirming(true);
     setBanner(null);
 
-    const keyScope = `${targetId}:${targetVersion}`;
+    const keyScope = `${targetId}:${targetVersion}:${intent}`;
     let idempotencyKey = confirmKeysRef.current.get(keyScope);
     if (!idempotencyKey) {
       idempotencyKey = generateIdempotencyKey();
@@ -426,7 +588,7 @@ export function RequesterWorkspace() {
           conversation_id: targetId,
           draft_version: targetVersion,
           confirmed: true,
-          intent: "submit",
+          intent,
         },
         user.csrf_token,
         idempotencyKey,
@@ -437,14 +599,26 @@ export function RequesterWorkspace() {
       }
       setSubmittedResult(response);
       if (response.result_code === "created") {
-        setBanner({
-          tone: "success",
-          text: "Equipment request confirmed and submitted for approval.",
-        });
+        if (intent === "escalate" || category === "software") {
+          setBanner({
+            tone: "success",
+            text: "Software issue escalated and assigned to IT Support.",
+          });
+        } else if (category === "access") {
+          setBanner({
+            tone: "success",
+            text: "Application access request confirmed and routed for approval.",
+          });
+        } else {
+          setBanner({
+            tone: "success",
+            text: "Equipment request confirmed and submitted for approval.",
+          });
+        }
       } else {
         setBanner({
           tone: "info",
-          text: "This access is already held. No new ticket was created.",
+          text: "You already hold this application access entitlement. No new ticket was created.",
         });
       }
       await Promise.all([loadConversationDetail(targetId), loadTickets()]);
@@ -457,7 +631,7 @@ export function RequesterWorkspace() {
         if (refreshed) {
           setBanner({
             tone: "warning",
-            text: "This draft version is no longer current. The latest preview has been loaded.",
+            text: "This request was updated before confirmation completed. Review the latest details and try again.",
           });
         }
       } else {
@@ -468,13 +642,23 @@ export function RequesterWorkspace() {
     }
   }
 
+  function handleApplySuggestion(prompt: string) {
+    setMessageText(prompt);
+    messageInputRef.current?.focus();
+  }
+
   const canSendChat =
     activeConversation !== null &&
     (activeConversation.allowed_actions.includes("text") ||
       activeConversation.allowed_actions.includes("clarification"));
+  const canFeedback =
+    activeConversation !== null &&
+    activeConversation.allowed_actions.includes("resolution_feedback");
   const canEdit = activeConversation !== null && activeConversation.allowed_actions.includes("edit");
   const canSubmit =
     activeConversation !== null && activeConversation.allowed_actions.includes("submit");
+  const canEscalate =
+    activeConversation !== null && activeConversation.allowed_actions.includes("escalate");
   const canCancel =
     activeConversation !== null && activeConversation.allowed_actions.includes("cancel");
   const canRetry =
@@ -492,13 +676,21 @@ export function RequesterWorkspace() {
     : "/requests";
   const ticketsHref = "/requests?tab=tickets";
 
+  const filteredTickets =
+    categoryFilter === "all"
+      ? tickets
+      : tickets.filter((ticket) => ticket.category === categoryFilter);
+  const localTimeZone = getLocalTimeZoneLabel();
+  const timeZoneNote = formatTimeZoneNote();
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Requester Workspace</h1>
           <p className="page-subtitle">
-            Start an intake conversation, confirm equipment details, and track submitted tickets.
+            Troubleshoot software issues, request equipment or application access, and track
+            submitted tickets.
           </p>
         </div>
         <div className="action-group">
@@ -508,7 +700,7 @@ export function RequesterWorkspace() {
             onClick={() => void handleNewConversation()}
             disabled={creatingConv}
           >
-            {creatingConv ? "Creating..." : "New request"}
+            {creatingConv ? "Creating..." : "New Request"}
           </button>
         </div>
       </div>
@@ -519,7 +711,7 @@ export function RequesterWorkspace() {
           className="tab"
           aria-current={activeSection === "intake" ? "page" : undefined}
         >
-          Intake Chat
+          Request Chat
         </Link>
         <Link
           href={ticketsHref}
@@ -544,7 +736,7 @@ export function RequesterWorkspace() {
 
       {activeSection === "intake" ? (
         <div className="requester-grid">
-          {/* Conversation List */}
+          {/* Conversation Rail */}
           <section className="card" aria-label="Conversations">
             <div className="card-header">
               <h2>Conversations</h2>
@@ -561,56 +753,87 @@ export function RequesterWorkspace() {
               <div className="empty-state">Loading conversations...</div>
             ) : conversations.length === 0 ? (
               <div className="empty-state">
-                <p style={{ marginTop: 0 }}>No conversations yet.</p>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleNewConversation()}
-                  disabled={creatingConv}
-                >
-                  Start conversation
-                </button>
+                <div className="empty-state-box">
+                  <p className="empty-state-title">No conversations yet</p>
+                  <p className="empty-state-desc">
+                    Start a request to troubleshoot software, order equipment, or request
+                    application access.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleNewConversation()}
+                    disabled={creatingConv}
+                  >
+                    New Request
+                  </button>
+                </div>
               </div>
             ) : (
               <ul className="conv-list">
-                {conversations.map((item) => (
-                  <li key={item.conversation_id}>
-                    <button
-                      type="button"
-                      className="conv-item-btn"
-                      aria-current={item.conversation_id === selectedId ? "true" : undefined}
-                      onClick={() => selectConversation(item.conversation_id)}
-                    >
-                      <span className="mono">#{shortId(item.conversation_id)}</span>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {formatUtcTimestamp(item.created_at)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {conversations.map((item) => {
+                  const meta = conversationMeta[item.conversation_id];
+                  const title = meta?.title ?? `Conversation #${shortId(item.conversation_id)}`;
+                  return (
+                    <li key={item.conversation_id}>
+                      <button
+                        type="button"
+                        className="conv-item-btn"
+                        aria-current={item.conversation_id === selectedId ? "true" : undefined}
+                        onClick={() => selectConversation(item.conversation_id)}
+                      >
+                        <span className="conv-item-title">{title}</span>
+                        <span className="conv-item-meta">
+                          <span className="mono">#{shortId(item.conversation_id)}</span>
+                          <span title={`Created (${localTimeZone})`}>
+                            Created{" "}
+                            {formatLocalTimestamp(item.created_at, { includeTimeZone: false })}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
+            )}
+            {conversations.length > 0 && (
+              <div className="table-footnote">{timeZoneNote}</div>
             )}
           </section>
 
-          {/* Active Chat */}
-          <section className="card" aria-label="Conversation transcript">
+          {/* Primary Chat Canvas */}
+          <section
+            className="card chat-card"
+            aria-label="Conversation transcript"
+            data-draft-version={activeConversation?.draft_version ?? ""}
+          >
             <div className="card-header">
-              <div>
-                <h2>
-                  {activeConversation
-                    ? `Conversation #${shortId(activeConversation.conversation_id)}`
-                    : selectedId
-                      ? `Conversation #${shortId(selectedId)}`
-                      : "Select a conversation"}
-                </h2>
+              <div className="chat-header-title">
+                {(() => {
+                  const activeId = activeConversation?.conversation_id ?? selectedId;
+                  const fallbackTitle = activeId ? `Conversation #${shortId(activeId)}` : "Select a conversation";
+                  const displayTitle = activeConversation
+                    ? deriveConversationTitle(activeConversation)
+                    : activeId
+                      ? conversationMeta[activeId]?.title ?? fallbackTitle
+                      : fallbackTitle;
+                  return (
+                    <>
+                      <h2>{displayTitle}</h2>
+                      {activeId && displayTitle !== fallbackTitle && (
+                        <span className="mono chat-header-sub">{fallbackTitle}</span>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               {activeConversation && (
                 <div className="action-group">
                   <StatusBadge
                     label={formatPhase(activeConversation.phase)}
                     tone={statusTone(activeConversation.phase)}
+                    dot
                   />
-                  <span className="badge">Draft v{activeConversation.draft_version}</span>
                 </div>
               )}
             </div>
@@ -633,7 +856,7 @@ export function RequesterWorkspace() {
                     </button>
                   </div>
                 ) : (
-                  "Select an existing conversation or start a new request to begin intake."
+                  "Select a conversation or start a new request to begin."
                 )}
               </div>
             ) : (
@@ -658,8 +881,31 @@ export function RequesterWorkspace() {
 
                 <div className="chat-messages" aria-live="polite">
                   {activeConversation.messages.length === 0 ? (
-                    <div className="empty-state">
-                      Describe the equipment you need, the quantity (1–5), and the business reason.
+                    <div className="chat-welcome">
+                      <div className="chat-welcome-head">
+                        <h3>How can IT Service Desk help?</h3>
+                        <p>
+                          Select a suggestion below to prefill your message, or describe your
+                          request directly. Nothing is sent until you click Send.
+                        </p>
+                      </div>
+                      {canSendChat && (
+                        <div className="suggestion-grid" aria-label="Request suggestions">
+                          {REQUEST_SUGGESTIONS.map((item) => (
+                            <button
+                              key={item.category}
+                              type="button"
+                              className="suggestion-card"
+                              onClick={() => handleApplySuggestion(item.prompt)}
+                              disabled={sendingTurn || confirming || staleDisplay}
+                            >
+                              <span className="suggestion-kicker">{item.kicker}</span>
+                              <span className="suggestion-title">{item.title}</span>
+                              <span className="suggestion-sample">{item.prompt}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     activeConversation.messages.map((msg) => (
@@ -671,11 +917,72 @@ export function RequesterWorkspace() {
                               ? "Service Desk Agent"
                               : "System"}
                         </div>
-                        <div>{msg.text}</div>
+                        <div className="message-body">{msg.text}</div>
+                        {msg.citations.length > 0 && (
+                          <div className="citation-chips" aria-label="Cited knowledge sources">
+                            {msg.citations.map((cid, idx) => {
+                              const unresolvable =
+                                Boolean(unresolvedCitations[cid]) ||
+                                parseCitationRef(cid).kind === "unresolvable";
+                              const label = formatCitationChipLabel(idx, cid, citationMeta[cid]);
+                              if (unresolvable) {
+                                return (
+                                  <span
+                                    key={cid}
+                                    className="citation-fallback"
+                                    title="Source passage is not currently available in the knowledge base."
+                                  >
+                                    {label}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  className={`citation-chip${
+                                    selectedCitationId === cid ? " citation-chip-active" : ""
+                                  }`}
+                                  onClick={() =>
+                                    setSelectedCitationId((prev) => (prev === cid ? null : cid))
+                                  }
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </article>
                     ))
                   )}
                 </div>
+
+                {canFeedback && (
+                  <div className="feedback-bar" role="region" aria-label="Resolution feedback">
+                    <span className="feedback-prompt">
+                      Did these troubleshooting steps resolve your issue?
+                    </span>
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleResolutionFeedback(true)}
+                        disabled={sendingTurn || confirming || staleDisplay}
+                      >
+                        {sendingTurn ? "Saving..." : "Yes, issue resolved"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleResolutionFeedback(false)}
+                        disabled={sendingTurn || confirming || staleDisplay}
+                      >
+                        No, escalate to IT Support
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="chat-composer">
                   {canRetry ? (
@@ -694,14 +1001,14 @@ export function RequesterWorkspace() {
                     <form onSubmit={handleSubmitEdit}>
                       <div className="field" style={{ marginBottom: 10 }}>
                         <label htmlFor="edit-draft-input">
-                          Describe changes to the draft (replaces the current preview)
+                          Describe what you want to change in this request
                         </label>
                         <textarea
                           id="edit-draft-input"
                           className="textarea"
                           value={editText}
                           onChange={(e) => setEditText(e.target.value)}
-                          placeholder="For example: Change quantity to 2 headsets for client onboarding."
+                          placeholder="For example: Change quantity to 2 headsets, or update the software environment."
                           disabled={sendingTurn || confirming}
                           required
                         />
@@ -716,14 +1023,14 @@ export function RequesterWorkspace() {
                           }}
                           disabled={sendingTurn || confirming}
                         >
-                          Back to preview
+                          Back to request
                         </button>
                         <button
                           type="submit"
                           className="btn btn-primary"
                           disabled={sendingTurn || confirming || !editText.trim()}
                         >
-                          {sendingTurn ? "Updating draft..." : "Update draft"}
+                          {sendingTurn ? "Updating request..." : "Update request"}
                         </button>
                       </div>
                     </form>
@@ -737,10 +1044,11 @@ export function RequesterWorkspace() {
                         </label>
                         <textarea
                           id="intake-message-input"
+                          ref={messageInputRef}
                           className="textarea"
                           value={messageText}
                           onChange={(e) => setMessageText(e.target.value)}
-                          placeholder="Example: I need 1 headset for customer support calls."
+                          placeholder="Describe a software issue, equipment need, or application access request..."
                           disabled={sendingTurn || confirming}
                           required
                         />
@@ -767,10 +1075,13 @@ export function RequesterWorkspace() {
                         </button>
                       </div>
                     </form>
-                  ) : activeConversation.phase === "ready_to_submit" ? (
+                  ) : activeConversation.phase === "ready_to_submit" ||
+                    activeConversation.phase === "ready_to_escalate" ? (
                     <div className="action-row">
                       <span className="muted">
-                        Review the draft preview before confirming submission.
+                        {activeConversation.phase === "ready_to_escalate"
+                          ? "Review the Request Draft before escalating to IT Support."
+                          : "Review the Request Draft before submitting your request."}
                       </span>
                       <div className="action-group">
                         {canEdit && (
@@ -780,7 +1091,7 @@ export function RequesterWorkspace() {
                             onClick={() => setEditMode(true)}
                             disabled={confirming || sendingTurn}
                           >
-                            Edit draft
+                            Edit details
                           </button>
                         )}
                         {canCancel && (
@@ -790,7 +1101,7 @@ export function RequesterWorkspace() {
                             onClick={() => void handleCancelDraft()}
                             disabled={confirming || sendingTurn}
                           >
-                            Cancel
+                            Cancel request
                           </button>
                         )}
                       </div>
@@ -805,131 +1116,223 @@ export function RequesterWorkspace() {
             )}
           </section>
 
-          {/* Authoritative Draft Preview */}
-          <aside className="card" aria-label="Draft preview">
-            <div className="card-header">
-              <h2>Draft Preview</h2>
-              {activeConversation && <span className="mono">v{activeConversation.draft_version}</span>}
-            </div>
-            <div className="card-body">
-              {loadingDetail ? (
-                <p className="muted" style={{ margin: 0 }}>
-                  Loading draft preview...
-                </p>
-              ) : !activeConversation || !activeConversation.draft ? (
-                <p className="muted" style={{ margin: 0 }}>
-                  Draft details will appear here once intake extracts your request.
-                </p>
-              ) : (
-                <div className="stack">
-                  <dl className="kv-list">
-                    <dt>Category</dt>
-                    <dd>{formatCategory(activeConversation.draft.category)}</dd>
-                    {activeConversation.draft.item && (
-                      <>
-                        <dt>Item</dt>
-                        <dd>{activeConversation.draft.item}</dd>
-                      </>
-                    )}
-                    {activeConversation.draft.quantity !== null && (
-                      <>
-                        <dt>Quantity</dt>
-                        <dd>{activeConversation.draft.quantity}</dd>
-                      </>
-                    )}
-                    {activeConversation.draft.justification && (
-                      <>
-                        <dt>Justification</dt>
-                        <dd>{activeConversation.draft.justification}</dd>
-                      </>
-                    )}
-                    <dt>Derived priority</dt>
-                    <dd>
-                      <StatusBadge
-                        label={activeConversation.draft.priority}
-                        tone={priorityTone(activeConversation.draft.priority)}
-                      />
-                    </dd>
-                    <dt>SLA targets</dt>
-                    <dd>
-                      {activeConversation.draft.response_hours} h response /{" "}
-                      {activeConversation.draft.disposition_hours} h disposition
-                    </dd>
-                  </dl>
+          {/* Right Rail: Request Draft & Citation Inspector */}
+          <aside className="stack" aria-label="Request Draft">
+            <section className="card">
+              <div className="card-header">
+                <h2>Request Draft</h2>
+              </div>
+              <div className="card-body">
+                {loadingDetail ? (
+                  <p className="muted" style={{ margin: 0 }}>
+                    Loading request draft...
+                  </p>
+                ) : !activeConversation || !activeConversation.draft ? (
+                  <div className="preview-guide">
+                    <p>
+                      Request details, priority, and service targets (SLA) will appear here once
+                      you describe what you need.
+                    </p>
+                    <ol className="preview-steps">
+                      <li>
+                        <span className="preview-step-num" aria-hidden="true">1</span>
+                        <span>Describe a software issue, equipment item, or application access need.</span>
+                      </li>
+                      <li>
+                        <span className="preview-step-num" aria-hidden="true">2</span>
+                        <span>Review cited troubleshooting guidance or answer any missing fields.</span>
+                      </li>
+                      <li>
+                        <span className="preview-step-num" aria-hidden="true">3</span>
+                        <span>Explicitly confirm before any ticket or escalation is created.</span>
+                      </li>
+                    </ol>
+                  </div>
+                ) : (
+                  <div className="stack">
+                    <dl className="kv-list">
+                      <dt>Category</dt>
+                      <dd>{formatCategory(activeConversation.draft.category)}</dd>
+                      {activeConversation.draft.item && (
+                        <>
+                          <dt>Equipment item</dt>
+                          <dd>{activeConversation.draft.item}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.quantity !== null && (
+                        <>
+                          <dt>Quantity</dt>
+                          <dd>{activeConversation.draft.quantity}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.application_name && (
+                        <>
+                          <dt>Application</dt>
+                          <dd>{activeConversation.draft.application_name}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.level && (
+                        <>
+                          <dt>Access level</dt>
+                          <dd>{formatAccessLevel(activeConversation.draft.level)}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.product && (
+                        <>
+                          <dt>Software product</dt>
+                          <dd>{activeConversation.draft.product}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.symptoms && (
+                        <>
+                          <dt>Reported symptoms</dt>
+                          <dd>{activeConversation.draft.symptoms}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.environment && (
+                        <>
+                          <dt>Environment</dt>
+                          <dd>{activeConversation.draft.environment}</dd>
+                        </>
+                      )}
+                      {activeConversation.draft.justification && (
+                        <>
+                          <dt>Business justification</dt>
+                          <dd>{activeConversation.draft.justification}</dd>
+                        </>
+                      )}
+                      <dt>Priority</dt>
+                      <dd>
+                        <StatusBadge
+                          label={formatPriority(activeConversation.draft.priority)}
+                          tone={priorityTone(activeConversation.draft.priority)}
+                        />
+                        <div className="field-hint">
+                          {formatPriorityDescription(activeConversation.draft.priority)}
+                        </div>
+                      </dd>
+                      <dt>{SLA_SECTION_LABEL}</dt>
+                      <dd>
+                        <div className="sla-inline-stack">
+                          <div className="sla-inline-row" title={FIRST_RESPONSE_HELP}>
+                            <span className="info-hint">
+                              First response within{" "}
+                              {formatDurationHours(activeConversation.draft.response_hours)}
+                            </span>
+                          </div>
+                          <div className="sla-inline-row" title={FINAL_DISPOSITION_HELP}>
+                            <span className="info-hint">
+                              Final outcome within{" "}
+                              {formatDurationHours(activeConversation.draft.disposition_hours)}
+                            </span>
+                          </div>
+                        </div>
+                      </dd>
+                    </dl>
 
-                  {activeConversation.missing_fields.length > 0 && (
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                        Missing information
+                    {activeConversation.missing_fields.length > 0 && (
+                      <div>
+                        <div className="section-label">Missing information</div>
+                        <div className="action-group">
+                          {activeConversation.missing_fields.map((field) => (
+                            <StatusBadge
+                              key={field}
+                              label={formatFieldName(field)}
+                              tone="warning"
+                            />
+                          ))}
+                        </div>
                       </div>
-                      <div className="action-group">
-                        {activeConversation.missing_fields.map((field) => (
-                          <StatusBadge
-                            key={field}
-                            label={formatFieldName(field)}
-                            tone="warning"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                    )}
 
-                  {canSubmit && (
-                    <div className="stack" style={{ gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => void handleConfirmSubmit()}
-                        disabled={confirming || sendingTurn || staleDisplay}
+                    {(canSubmit || canEscalate) && (
+                      <div className="stack" style={{ gap: 8 }}>
+                        {canSubmit && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => void handleConfirm("submit")}
+                            disabled={confirming || sendingTurn || staleDisplay}
+                          >
+                            {confirming ? "Submitting..." : "Confirm and submit"}
+                          </button>
+                        )}
+                        {canEscalate && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => void handleConfirm("escalate")}
+                            disabled={confirming || sendingTurn || staleDisplay}
+                          >
+                            {confirming ? "Escalating..." : "Confirm and escalate"}
+                          </button>
+                        )}
+                        <div className="action-group">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => setEditMode(true)}
+                              disabled={confirming || sendingTurn || staleDisplay}
+                            >
+                              Edit details
+                            </button>
+                          )}
+                          {canCancel && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => void handleCancelDraft()}
+                              disabled={confirming || sendingTurn || staleDisplay}
+                            >
+                              Cancel request
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {linkedTicketId && (
+                      <Link
+                        href={`/tickets/${linkedTicketId}?view=requester`}
+                        className="btn"
+                        style={{ width: "100%" }}
                       >
-                        {confirming ? "Submitting..." : "Confirm and submit"}
-                      </button>
-                      <div className="action-group">
-                        {canEdit && (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            style={{ flex: 1 }}
-                            onClick={() => setEditMode(true)}
-                            disabled={confirming || sendingTurn || staleDisplay}
-                          >
-                            Edit
-                          </button>
-                        )}
-                        {canCancel && (
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            style={{ flex: 1 }}
-                            onClick={() => void handleCancelDraft()}
-                            disabled={confirming || sendingTurn || staleDisplay}
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                        View ticket #{shortId(linkedTicketId)}
+                      </Link>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
 
-                  {linkedTicketId && (
-                    <Link
-                      href={`/tickets/${linkedTicketId}?view=requester`}
-                      className="btn"
-                      style={{ width: "100%" }}
-                    >
-                      View ticket #{shortId(linkedTicketId)}
-                    </Link>
-                  )}
-                </div>
-              )}
-            </div>
+            <CitationInspector
+              chunkId={selectedCitationId}
+              onClose={() => setSelectedCitationId(null)}
+            />
           </aside>
         </div>
       ) : (
         /* Owned Tickets Table */
         <section className="card" aria-label="My submitted tickets">
           <div className="card-header">
-            <h2>My Tickets</h2>
+            <div className="action-group">
+              <h2>My Tickets</h2>
+              <div className="filter-pills" role="group" aria-label="Filter by category">
+                {(["all", "software", "equipment", "access"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`filter-pill${categoryFilter === cat ? " filter-pill-active" : ""}`}
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    {cat === "all" ? "All" : formatCategory(cat)}
+                  </button>
+                ))}
+              </div>
+            </div>
             <button
               type="button"
               className="btn btn-sm"
@@ -941,8 +1344,29 @@ export function RequesterWorkspace() {
           </div>
           {loadingTickets ? (
             <div className="empty-state">Loading tickets...</div>
-          ) : tickets.length === 0 ? (
-            <div className="empty-state">You have not submitted any tickets yet.</div>
+          ) : filteredTickets.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-state-box">
+                <p className="empty-state-title">
+                  {tickets.length === 0 ? "No submitted tickets yet" : "No matching tickets"}
+                </p>
+                <p className="empty-state-desc">
+                  {tickets.length === 0
+                    ? "Confirmed equipment, application access, and escalated software tickets will appear here."
+                    : "Try switching the category filter to view your other tickets."}
+                </p>
+                {tickets.length === 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleNewConversation()}
+                    disabled={creatingConv}
+                  >
+                    New Request
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="table-wrap">
               <table className="data-table">
@@ -952,46 +1376,66 @@ export function RequesterWorkspace() {
                     <th>Category</th>
                     <th>Status</th>
                     <th>Priority</th>
-                    <th>Revision</th>
-                    <th>Response / Disposition Target</th>
-                    <th>Updated</th>
+                    <th title={FINAL_DISPOSITION_HELP}>{FINAL_DISPOSITION_LABEL}</th>
+                    <th>Last updated</th>
                     <th></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {tickets.map((ticket) => (
-                    <tr key={ticket.ticket_id}>
-                      <td className="mono">#{shortId(ticket.ticket_id)}</td>
-                      <td>{formatCategory(ticket.category)}</td>
-                      <td>
-                        <StatusBadge label={ticket.status} tone={statusTone(ticket.status)} />
-                      </td>
-                      <td>
-                        <StatusBadge
-                          label={ticket.priority}
-                          tone={priorityTone(ticket.priority)}
-                        />
-                      </td>
-                      <td className="mono">
-                        Rev {ticket.revision} (v{ticket.ticket_version})
-                      </td>
-                      <td className="mono">
-                        <div>{formatUtcTimestamp(ticket.response_due_at)}</div>
-                        <div className="muted">{formatUtcTimestamp(ticket.disposition_due_at)}</div>
-                      </td>
-                      <td className="mono">{formatUtcTimestamp(ticket.updated_at)}</td>
-                      <td>
-                        <Link
-                          href={`/tickets/${ticket.ticket_id}?view=requester`}
-                          className="btn btn-sm"
-                        >
-                          Details
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredTickets.map((ticket) => {
+                    const closed = isTerminalTicketStatus(ticket.status);
+                    return (
+                      <tr key={ticket.ticket_id}>
+                        <td className="mono">#{shortId(ticket.ticket_id)}</td>
+                        <td>
+                          <span className="category-tag">{formatCategory(ticket.category)}</span>
+                        </td>
+                        <td>
+                          <StatusBadge
+                            label={ticket.status}
+                            tone={statusTone(ticket.status)}
+                            dot
+                          />
+                        </td>
+                        <td>
+                          <StatusBadge
+                            label={formatPriority(ticket.priority)}
+                            tone={priorityTone(ticket.priority)}
+                          />
+                        </td>
+                        <td>
+                          {closed ? (
+                            <span
+                              className="muted"
+                              title="Ticket closed — open details to view historical service targets."
+                            >
+                              —
+                            </span>
+                          ) : (
+                            <span className="mono" title={FINAL_DISPOSITION_HELP}>
+                              {formatLocalTimestamp(ticket.disposition_due_at, {
+                                includeTimeZone: false,
+                              })}
+                            </span>
+                          )}
+                        </td>
+                        <td className="mono">
+                          {formatLocalTimestamp(ticket.updated_at, { includeTimeZone: false })}
+                        </td>
+                        <td>
+                          <Link
+                            href={`/tickets/${ticket.ticket_id}?view=requester`}
+                            className="btn btn-sm"
+                          >
+                            View details
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+              <div className="table-footnote">{timeZoneNote}</div>
             </div>
           )}
         </section>

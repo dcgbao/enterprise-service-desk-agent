@@ -443,3 +443,86 @@ def test_partial_directory_cannot_leave_an_older_version_active(kb, tmp_path):
         assert db.exec_driver_sql(
             "SELECT version, active FROM kb_documents ORDER BY version"
         ).all() == [(1, False), (2, False), (3, True)]
+
+
+def test_document_version_citation_route_preserves_history_and_authorization(kb, tmp_path, monkeypatch):
+    settings, engine, writer = kb
+    document(
+        tmp_path,
+        slug="desktop-sync-client-troubleshooting",
+        version=1,
+        active=False,
+        body="## Cache\n\nV1 historical steps.\n\n## Notes\n\nArchived.",
+    )
+    document(
+        tmp_path,
+        slug="desktop-sync-client-troubleshooting",
+        version=2,
+        active=True,
+        body="## Cache\n\nV2 current steps.\n\n## Notes\n\nCurrent.",
+    )
+    adapter, _ = model(engine)
+    ingest(writer, adapter, tmp_path)
+
+    monkeypatch.setenv("DATABASE_URL", str(settings.runtime().database_url))
+    monkeypatch.setenv("BROWSER_ORIGIN", "http://127.0.0.1:3000")
+    import secrets
+
+    from fastapi.testclient import TestClient
+
+    from app.db.demo_password import set_password
+    from app.main import create_app
+
+    password = secrets.token_urlsafe(24)
+    set_password(settings, "demo.manager", password)
+    with TestClient(create_app()) as client:
+        # Unauthenticated request is rejected.
+        assert (
+            client.get("/api/kb/documents/desktop-sync-client-troubleshooting/versions/1").status_code
+            == 401
+        )
+        login_res = client.post(
+            "/api/auth/login",
+            headers={"Origin": "http://127.0.0.1:3000"},
+            json={"login": "demo.manager", "password": password},
+        )
+        assert login_res.status_code == 200
+
+        # Historical v1 and active v2 both resolve accurately.
+        v1 = client.get("/api/kb/documents/desktop-sync-client-troubleshooting/versions/1")
+        assert v1.status_code == 200
+        assert v1.json()["version"] == 1
+        assert "V1 historical steps" in v1.json()["text"]
+
+        v2 = client.get("/api/kb/documents/desktop-sync-client-troubleshooting/versions/2")
+        assert v2.status_code == 200
+        assert v2.json()["version"] == 2
+        assert "V2 current steps" in v2.json()["text"]
+
+        # Unknown version returns 404; invalid slug returns 422.
+        assert (
+            client.get("/api/kb/documents/desktop-sync-client-troubleshooting/versions/9").status_code
+            == 404
+        )
+        assert client.get("/api/kb/documents/BAD_SLUG!/versions/1").status_code == 422
+
+        # Deactivated user loses access at both auth (401) and service (Inaccessible) layers.
+        with settings.connect() as db:
+            db.execute("UPDATE users SET active=false WHERE id=%s", (MANAGER,))
+        try:
+            assert (
+                client.get("/api/kb/documents/desktop-sync-client-troubleshooting/versions/1").status_code
+                == 401
+            )
+            from app.retrieval.search import get_document_passage
+
+            with pytest.raises(Inaccessible):
+                get_document_passage(
+                    engine,
+                    Actor(MANAGER, "Operations", frozenset({Role.APPROVER})),
+                    "desktop-sync-client-troubleshooting",
+                    1,
+                )
+        finally:
+            with settings.connect() as db:
+                db.execute("UPDATE users SET active=true WHERE id=%s", (MANAGER,))

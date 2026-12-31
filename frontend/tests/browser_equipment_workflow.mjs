@@ -155,6 +155,14 @@ class BrowserSession {
     );
   }
 
+  async waitForDraftVersion(version, timeoutMs = 15000) {
+    return this.waitFor(
+      `document.querySelector('[data-draft-version]')?.getAttribute('data-draft-version') === ${JSON.stringify(String(version))}`,
+      timeoutMs,
+      `draft version ${version}`,
+    );
+  }
+
   async fill(selector, value) {
     await this.waitFor(
       `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
@@ -460,7 +468,7 @@ for login, env_key in (
     assert.deepEqual(await mgrSession.navLinks(), ["Approvals"]);
 
     await signInSession(supSession, webOrigin, "demo.support", demoPasswords["demo.support"], "/support");
-    assert.deepEqual(await supSession.navLinks(), ["Support"]);
+    assert.deepEqual(await supSession.navLinks(), ["IT Support"]);
 
     // Verify actors cannot open unauthorized workspaces.
     await mgrSession.goto(`${webOrigin}/requests`);
@@ -485,28 +493,29 @@ for login, env_key in (
     assert.equal(requesterNavCheck.ok, true, `Unexpected requester nav: ${JSON.stringify(requesterNavCheck)}`);
 
     // 5. Requester multi-turn equipment intake, clarification, preview, and confirmation.
-    await reqSession.clickButton("New request");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.clickButton("New Request");
+    await reqSession.waitForDraftVersion(0);
     const convUrl = await reqSession.currentUrl();
     assert.match(convUrl, /\/requests\?conversation=/);
 
     await reqSession.fill("#intake-message-input", "I need a headset for customer calls");
     await reqSession.clickButton("Send");
     await reqSession.waitForText("Quantity (1–5)");
-    await reqSession.waitForText("Draft v1");
+    await reqSession.waitForDraftVersion(1);
 
     await reqSession.fill("#intake-message-input", "1 headset please, our team is blocked");
     await reqSession.clickButton("Send");
-    await reqSession.waitForText("Ready to confirm");
+    await reqSession.waitForText("Ready to submit");
     await reqSession.waitForText("P2");
-    await reqSession.waitForText("4 h response / 24 h disposition");
+    await reqSession.waitForText("First response within 4 hours");
+    await reqSession.waitForText("Final outcome within 24 hours");
 
     // Edit draft once and verify preview updates cleanly, then confirm.
-    await reqSession.clickButton("Edit");
-    await reqSession.fill("#edit-draft-input", "1 headset for customer calls, our team is blocked");
-    await reqSession.clickButton("Update draft");
-    await reqSession.waitForText("Ready to confirm");
-    await reqSession.waitForText("Draft v4");
+    await reqSession.clickButton("Edit details");
+    await reqSession.fill("#edit-draft-input", "1 headset for daily customer calls, our team is blocked");
+    await reqSession.clickButton("Update request");
+    await reqSession.waitForText("Ready to submit");
+    await reqSession.waitForDraftVersion(4);
 
     await reqSession.clickButton("Confirm and submit");
     await reqSession.waitForText("Submitted ticket");
@@ -560,7 +569,7 @@ for login, env_key in (
         return window.__origFetch(input, init);
       };
     })()`);
-    await mgrSession.clickButton("Approve");
+    await mgrSession.clickButton("Approve request");
     await mgrSession.waitForText("The service is temporarily unavailable. Retry shortly.");
     const conflictErrorBody = await mgrSession.bodyText();
     assert.ok(
@@ -588,9 +597,9 @@ for login, env_key in (
     );
     assert.equal(reqApprovalStatus, 404);
 
-    await mgrSession.clickButton("Approve");
+    await mgrSession.clickButton("Approve request");
     await mgrSession.waitForText("Request approved and handed off for fulfillment.");
-    await mgrSession.waitForText("Decision recorded (approved)");
+    await mgrSession.waitForText("Decision recorded (Approved)");
 
     // 7. RESTART THE API PROCESS MID-WORKFLOW and verify persistence & session survival.
     await stopProcess(apiProc);
@@ -605,9 +614,9 @@ for login, env_key in (
 
     await supSession.clickButton("Start fulfillment");
     await supSession.waitForText("In progress");
-    await supSession.waitForText("Complete fulfillment");
+    await supSession.waitForText("Allocate and fulfill");
 
-    await supSession.clickButton("Complete fulfillment");
+    await supSession.clickButton("Allocate and fulfill");
     await supSession.waitForText("Fulfilled");
     await supSession.waitForText("DEMO-HEADSET-001");
     const supDetailText = await supSession.bodyText();
@@ -633,42 +642,42 @@ for login, env_key in (
 
     // 10. Second request verifies insufficient inventory -> Needs attention (0 stock remaining).
     await reqSession.goto(`${webOrigin}/requests`);
-    await reqSession.clickButton("New request");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.clickButton("New Request");
+    await reqSession.waitForDraftVersion(0);
     await reqSession.fill("#intake-message-input", "I need 1 headset for customer calls");
     await reqSession.clickButton("Send");
-    await reqSession.waitForText("Ready to confirm");
+    await reqSession.waitForText("Ready to submit");
     await reqSession.clickButton("Confirm and submit");
     await reqSession.waitForText("Submitted ticket");
 
     await mgrSession.goto(`${webOrigin}/approvals`);
     await mgrSession.waitForText("1 × headset");
     await mgrSession.clickLink("Review");
-    await mgrSession.clickButton("Approve");
+    await mgrSession.clickButton("Approve request");
     await mgrSession.waitForText("Request approved");
 
     await supSession.goto(`${webOrigin}/support`);
     await supSession.waitForText("Approved");
     await supSession.clickLink("Open");
     await supSession.clickButton("Start fulfillment");
-    await supSession.waitForText("Complete fulfillment");
-    await supSession.clickButton("Complete fulfillment");
+    await supSession.waitForText("Allocate and fulfill");
+    await supSession.clickButton("Allocate and fulfill");
     await supSession.waitForText("Needs attention");
     await supSession.waitForText("Insufficient inventory");
     await supSession.waitForText("No assets allocated yet.");
 
     // 11. Verify Finding 1 (delayed out-of-order conversation switch) and Finding 3 (stale draft after replay).
     await reqSession.goto(`${webOrigin}/requests`);
-    await reqSession.clickButton("New request");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.clickButton("New Request");
+    await reqSession.waitForDraftVersion(0);
     const convAId = new URL(await reqSession.currentUrl()).searchParams.get("conversation");
     await reqSession.fill("#intake-message-input", "I need 1 headset for customer calls");
     await reqSession.clickButton("Send");
-    await reqSession.waitForText("Ready to confirm");
+    await reqSession.waitForText("Ready to submit");
 
     // Create Conversation B (empty collecting draft v0).
-    await reqSession.clickButton("New request");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.clickButton("New Request");
+    await reqSession.waitForDraftVersion(0);
     const convBId = new URL(await reqSession.currentUrl()).searchParams.get("conversation");
     assert.notEqual(convAId, convBId);
 
@@ -724,7 +733,7 @@ for login, env_key in (
       btnA.click();
       setTimeout(() => btnA.click(), 80);
     })()`);
-    await reqSession.waitForText("Ready to confirm");
+    await reqSession.waitForText("Ready to submit");
     const afterReselectText = await reqSession.bodyText();
     assert.ok(afterReselectText.includes(`Conversation #${convAId.slice(0, 8)}`), "Reselecting pending conversation must render Conversation A");
     assert.ok(!afterReselectText.includes("Loading conversation..."), "Reselecting pending conversation must not stay stuck loading");
@@ -738,7 +747,7 @@ for login, env_key in (
     })()`);
     await reqSession.waitForText("Unable to display this conversation.");
     await reqSession.clickButton("Retry loading");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.waitForDraftVersion(0);
     const recoveredBText = await reqSession.bodyText();
     assert.ok(recoveredBText.includes(`Conversation #${convBId.slice(0, 8)}`), "Retry loading must recover Conversation B");
     await reqSession.eval("window.fetch = window.__origFetch; delete window.__origFetch; delete window.__convAGetCount;");
@@ -783,12 +792,12 @@ for login, env_key in (
     await reqSession.waitForText("The service is temporarily unavailable. Retry shortly.");
     // Retrying with the same input reuses turn_id, hits backend replay (v1 qty=1), and refreshes to authoritative v3 qty=2.
     await reqSession.clickButton("Send");
-    await reqSession.waitForText("Draft v3");
+    await reqSession.waitForDraftVersion(3);
     const replayTurnIds = await reqSession.eval("window.__turnIds");
     assert.equal(replayTurnIds.length, 2);
     assert.equal(replayTurnIds[0], replayTurnIds[1], "Retry must preserve original turn_id");
     const previewQuantity = await reqSession.eval(`(() => {
-      const aside = document.querySelector('aside[aria-label="Draft preview"]');
+      const aside = document.querySelector('aside[aria-label="Request Draft"]');
       if (!aside) return null;
       const dts = Array.from(aside.querySelectorAll('dt'));
       const qtyDt = dts.find((dt) => dt.innerText.trim() === 'Quantity');
@@ -798,8 +807,8 @@ for login, env_key in (
     await reqSession.eval("window.fetch = window.__origFetch; delete window.__origFetch; delete window.__turnIds;");
 
     // 12. Draft cancellation flow.
-    await reqSession.clickButton("New request");
-    await reqSession.waitForText("Draft v0");
+    await reqSession.clickButton("New Request");
+    await reqSession.waitForDraftVersion(0);
     await reqSession.clickButton("Cancel request");
     await reqSession.waitForText("Closed");
 

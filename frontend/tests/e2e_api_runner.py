@@ -1,9 +1,8 @@
-"""Test-only FastAPI launcher with mocked OpenAI transport for T10 browser E2E tests."""
+"""Test-only FastAPI launcher with mocked OpenAI transport for frontend browser E2E tests."""
 
 import json
 import os
 import secrets
-import sys
 from contextlib import asynccontextmanager
 
 import httpx2
@@ -15,53 +14,13 @@ from app.config import ModelSettings
 from app.main import create_app
 
 
-def _mock_model_response(request: httpx2.Request) -> httpx2.Response:
-    """Return deterministic structured IntakeResult responses with zero external API calls."""
-    body = json.loads(request.content.decode("utf-8"))
-    human_payload = json.loads(body["messages"][-1]["content"])
-    messages = [m.lower() for m in human_payload.get("requester_messages", [])]
-    combined = " ".join(messages)
-    latest = messages[-1] if messages else ""
+def _basis_vector(axis: int = 0, size: int = 1536) -> list[float]:
+    vec = [0.0] * size
+    vec[axis] = 1.0
+    return vec
 
-    fields = {
-        "intent": "equipment_request",
-        "product": None,
-        "symptom": None,
-        "environment": None,
-        "item": "headset" if "headset" in combined else None,
-        "quantity": None,
-        "application_name": None,
-        "level": None,
-        "justification": "customer calls" if "customer calls" in combined else None,
-        "reported_impact": None,
-        "reported_urgency": None,
-        "priority_evidence": None,
-        "missing_fields": [],
-    }
 
-    if "2" in latest or "two" in latest:
-        fields["quantity"] = 2
-    elif "1" in latest or "one" in latest:
-        fields["quantity"] = 1
-    elif "2" in combined or "two" in combined:
-        fields["quantity"] = 2
-    elif "1" in combined or "one" in combined:
-        fields["quantity"] = 1
-
-    if "team is blocked" in combined:
-        fields["reported_impact"] = "team"
-        fields["reported_urgency"] = "blocked"
-        fields["priority_evidence"] = "our team is blocked"
-
-    missing = []
-    if fields["item"] is None:
-        missing.append("item")
-    if fields["quantity"] is None:
-        missing.append("quantity")
-    if fields["justification"] is None:
-        missing.append("justification")
-    fields["missing_fields"] = missing
-
+def _chat_json(content, *, finish="stop", **kwargs) -> httpx2.Response:
     return httpx2.Response(
         200,
         json={
@@ -72,16 +31,157 @@ def _mock_model_response(request: httpx2.Request) -> httpx2.Response:
             "choices": [
                 {
                     "index": 0,
-                    "finish_reason": "stop",
+                    "finish_reason": finish,
                     "message": {
                         "role": "assistant",
-                        "content": json.dumps(fields),
+                        "content": json.dumps(content) if isinstance(content, dict) else content,
+                        **kwargs,
                     },
                 }
             ],
             "usage": {"prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165},
         },
     )
+
+
+def _mock_model_response(request: httpx2.Request) -> httpx2.Response:
+    """Return deterministic structured/tool/embedding responses with zero external API calls."""
+    if "/embeddings" in str(request.url):
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "text-embedding-3-small",
+                "data": [{"object": "embedding", "index": 0, "embedding": _basis_vector(0)}],
+                "usage": {"prompt_tokens": 8, "total_tokens": 8},
+            },
+        )
+
+    body = json.loads(request.content.decode("utf-8"))
+
+    # Native tool selection calls include a "tools" array.
+    if "tools" in body:
+        tool_names = [t.get("function", {}).get("name") for t in body.get("tools", [])]
+        if "search_policy" in tool_names:
+            return _chat_json(
+                None,
+                finish="tool_calls",
+                tool_calls=[
+                    {
+                        "id": "call_e2e_search",
+                        "type": "function",
+                        "function": {
+                            "name": "search_policy",
+                            "arguments": json.dumps({"query": "Desktop Sync Client SYNC-4018"}),
+                        },
+                    }
+                ],
+            )
+        return _chat_json(None, finish="stop")
+
+    human_payload = json.loads(body["messages"][-1]["content"])
+
+    # GroundedAnswer requests include "passages" in the human payload (dict of chunk_id -> text).
+    if "passages" in human_payload:
+        passages = human_payload.get("passages") or {}
+        if isinstance(passages, dict) and passages:
+            chunk_id, text = next(iter(passages.items()))
+            span = (
+                "Diagnostics > Clear Session Cache"
+                if "Diagnostics > Clear Session Cache" in text
+                else text[:40]
+            )
+            return _chat_json(
+                {
+                    "steps": [
+                        {
+                            "instruction": "Sign out of Desktop Sync Client, select Diagnostics > Clear Session Cache, and sign back in.",
+                            "citations": [{"chunk_id": chunk_id, "span": span}],
+                        }
+                    ]
+                }
+            )
+        return _chat_json({"steps": []})
+
+    raw_messages = human_payload.get("requester_messages", [])
+    messages = [m.lower() for m in raw_messages]
+    combined = " ".join(messages)
+    latest = messages[-1] if messages else ""
+
+    fields = {
+        "intent": "equipment_request",
+        "product": None,
+        "symptom": None,
+        "environment": None,
+        "item": None,
+        "quantity": None,
+        "application_name": None,
+        "level": None,
+        "justification": None,
+        "reported_impact": None,
+        "reported_urgency": None,
+        "priority_evidence": None,
+        "missing_fields": [],
+    }
+
+    if "sync-4018" in combined or "desktop sync client" in combined:
+        fields["intent"] = "software_support"
+        fields["product"] = "Desktop Sync Client" if "desktop sync client" in combined else None
+        fields["symptom"] = "SYNC-4018" if "sync-4018" in combined else None
+        if "macos 15" in combined:
+            fields["environment"] = "macOS 15"
+        missing = []
+        if fields["product"] is None:
+            missing.append("product")
+        if fields["symptom"] is None:
+            missing.append("symptom")
+        fields["missing_fields"] = missing
+    elif "analytics portal" in combined:
+        fields["intent"] = "application_access"
+        fields["application_name"] = "Analytics Portal"
+        if "edit" in latest:
+            fields["level"] = "edit"
+        elif "read_only" in combined or "read-only" in combined or "read only" in combined:
+            fields["level"] = "read_only"
+        if "quarterly reporting" in combined:
+            fields["justification"] = "quarterly reporting"
+        missing = []
+        if fields["level"] is None:
+            missing.append("level")
+        if fields["justification"] is None:
+            missing.append("justification")
+        fields["missing_fields"] = missing
+    else:
+        fields["intent"] = "equipment_request"
+        fields["item"] = "headset" if "headset" in combined else None
+        if "daily customer calls" in latest:
+            fields["justification"] = "daily customer calls"
+        elif "customer calls" in combined:
+            fields["justification"] = "customer calls"
+        if "2" in latest or "two" in latest:
+            fields["quantity"] = 2
+        elif "1" in latest or "one" in latest:
+            fields["quantity"] = 1
+        elif "2" in combined or "two" in combined:
+            fields["quantity"] = 2
+        elif "1" in combined or "one" in combined:
+            fields["quantity"] = 1
+
+        if "team is blocked" in combined:
+            fields["reported_impact"] = "team"
+            fields["reported_urgency"] = "blocked"
+            fields["priority_evidence"] = "our team is blocked"
+
+        missing = []
+        if fields["item"] is None:
+            missing.append("item")
+        if fields["quantity"] is None:
+            missing.append("quantity")
+        if fields["justification"] is None:
+            missing.append("justification")
+        fields["missing_fields"] = missing
+
+    return _chat_json(fields)
 
 
 def build_mocked_app():

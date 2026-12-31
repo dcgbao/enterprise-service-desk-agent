@@ -16,6 +16,8 @@ export type DraftPhase =
 
 export type Category = "equipment" | "software" | "access";
 
+export type AccessLevel = "read_only" | "edit";
+
 export type TurnAction = "text" | "clarification" | "edit" | "cancel" | "resolution_feedback";
 
 export type ConversationAllowedAction =
@@ -24,6 +26,8 @@ export type ConversationAllowedAction =
   | "edit"
   | "cancel"
   | "submit"
+  | "escalate"
+  | "resolution_feedback"
   | "retry";
 
 export interface TurnRequest {
@@ -46,6 +50,16 @@ export interface DisplayMessage {
   speaker: "requester" | "agent" | "system";
   text: string;
   citations: string[];
+}
+
+export interface KnowledgePassage {
+  chunk_id: string;
+  slug: string;
+  version: number;
+  title: string;
+  section: string;
+  ordinal: number;
+  text: string;
 }
 
 export interface DraftPreview {
@@ -140,7 +154,15 @@ export interface ApprovalDecisionResponse {
 }
 
 export type TicketViewScope = "requester" | "support";
-export type SupportActionName = "start" | "complete";
+export type SupportActionName =
+  | "start"
+  | "complete"
+  | "record_work"
+  | "resolve"
+  | "reconcile"
+  | "retry"
+  | "close_failed";
+export type TicketAllowedAction = SupportActionName | "revise";
 export type PriorityLevel = "P1" | "P2" | "P3" | "P4";
 
 export interface TicketSummary {
@@ -154,7 +176,7 @@ export interface TicketSummary {
   response_due_at: string;
   disposition_due_at: string;
   updated_at: string;
-  allowed_actions: SupportActionName[];
+  allowed_actions: TicketAllowedAction[];
 }
 
 export interface TimelineEntry {
@@ -167,22 +189,45 @@ export interface TimelineEntry {
 }
 
 export interface TicketDetail extends TicketSummary {
+  item_id: string | null;
   item_name: string | null;
   quantity: number | null;
   justification: string | null;
+  app_id: string | null;
   app_name: string | null;
   level: string | null;
   product: string | null;
   symptoms: string | null;
   environment: string | null;
+  attempted_steps: string[];
+  source_ids: string[];
   timeline: TimelineEntry[];
   allocated_asset_tags: string[];
+}
+
+export interface ReviseTicketRequest {
+  revision: number;
+  ticket_version: number;
+  item_id?: string | null;
+  quantity?: number | null;
+  app_id?: string | null;
+  level?: AccessLevel | null;
+  justification?: string | null;
+}
+
+export interface RevisionResponse {
+  ticket_id: string;
+  approval_id: string | null;
+  revision: number;
+  ticket_version: number;
+  result_code: "revised" | "needs_attention";
 }
 
 export interface SupportActionRequest {
   action: SupportActionName;
   revision: number;
   ticket_version: number;
+  note?: string | null;
 }
 
 export interface SupportActionResponse {
@@ -190,5 +235,12 @@ export interface SupportActionResponse {
   approval_id: string | null;
   revision: number;
   ticket_version: number;
-  result_code: "in_progress" | "fulfilled" | "needs_attention" | "reapproval_required";
+  result_code:
+    | "in_progress"
+    | "fulfilled"
+    | "needs_attention"
+    | "reapproval_required"
+    | "work_recorded"
+    | "resolved"
+    | "failed";
 }
