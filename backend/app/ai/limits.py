@@ -77,6 +77,31 @@ def bound_statement(db: Connection, deadline: float) -> None:
     db.exec_driver_sql(f"SET LOCAL statement_timeout = {remaining_ms}")
 
 
+def _reserve_spend(db, settings, amount, deadline):
+    if settings.daily_model_budget is None:
+        raise Blocked("pricing_unavailable")
+    day = datetime.now(UTC).date()
+    bound_statement(db.connection(), deadline)
+    db.execute(insert(DailyModelUsage).values(usage_date=day).on_conflict_do_nothing())
+    bound_statement(db.connection(), deadline)
+    usage = db.get(DailyModelUsage, day, with_for_update=True)
+    if usage.spent + usage.reserved + amount > settings.daily_model_budget:
+        raise Blocked("spend_limit")
+    usage.reserved += amount
+    return day
+
+
+def reserve_ingestion(engine: Engine, settings: ModelSettings, *, retry: int, deadline: float):
+    """Reserve a batch against the same project ledger, independently of interactive turns."""
+    if settings.embedding_input_rate is None:
+        raise Blocked("pricing_unavailable")
+    rates = Rates(settings.embedding_input_rate, Decimal(0))
+    amount = rates.cost(settings.model_input_tokens, 0)
+    with Session(engine) as db, db.begin():
+        day = _reserve_spend(db, settings, amount, deadline)
+        return Reservation(day, amount, rates, deadline, retry + 1, retry, "")
+
+
 def reserve(
     engine: Engine,
     settings: ModelSettings,
@@ -125,17 +150,11 @@ def reserve(
         turn.deadline_at = min(turn.deadline_at, now + timedelta(seconds=deadline - monotonic()))
         deadline = min(deadline, monotonic() + (turn.deadline_at - now).total_seconds())
         bound_statement(db.connection(), deadline)
-        day = now.date()
-        db.execute(insert(DailyModelUsage).values(usage_date=day).on_conflict_do_nothing())
-        bound_statement(db.connection(), deadline)
-        usage = db.get(DailyModelUsage, day, with_for_update=True)
-        if usage.spent + usage.reserved + amount > settings.daily_model_budget:
-            raise Blocked("spend_limit")
+        day = _reserve_spend(db, settings, amount, deadline)
         bound_statement(db.connection(), deadline)
         _THROTTLE.admit(actor.user_id, settings.user_attempts_per_minute)
         turn.provider_attempts += 1
         turn.retries_used += int(retry)
-        usage.reserved += amount
         return Reservation(
             day, amount, rates, deadline, turn.provider_attempts, turn.retries_used, department
         )

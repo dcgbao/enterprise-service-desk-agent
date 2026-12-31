@@ -7,8 +7,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from random import uniform
 from time import monotonic, sleep
+from uuid import UUID, uuid4
 
 import httpx2
+import tiktoken
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,7 +21,7 @@ from app.ai.contracts import (
     IntakeResult,
     valid_text,
 )
-from app.ai.limits import Blocked, Turn, reserve, settle
+from app.ai.limits import Blocked, Turn, reserve, reserve_ingestion, settle
 from app.ai.prompts import RequesterText
 from app.ai.validation import IntakeProposal, validate_intake
 from app.config import ModelSettings
@@ -33,13 +35,20 @@ if not logger.hasHandlers():
 
 
 @dataclass(frozen=True)
+class IngestionBatch:
+    """Operator work has no requester or intake turn."""
+
+    correlation_id: UUID = field(default_factory=uuid4)
+
+
+@dataclass(frozen=True)
 class Attempt:
     node: str
     model: str
     prompt_version: str | None
     attempt: int
     retries: int
-    turn_retries: int
+    turn_retries: int | None
     dispatched: bool
     duration_ms: int
     outcome: str
@@ -104,6 +113,12 @@ class ModelAdapter:
     def embed_query(self, turn: Turn, text: str) -> Result[list[float]]:
         return self._run(turn, "query", text, version="inapplicable")
 
+    def embed_documents(
+        self, batch: IngestionBatch, texts: tuple[str, ...]
+    ) -> Result[list[list[float]]]:
+        """One bounded, usage-accounted provider batch."""
+        return self._run(batch, "ingestion", texts, version="inapplicable")
+
     def probe_binding(self, turn: Turn) -> Result[bool]:
         """Compatibility check only. No dispatcher and no user-selected operation."""
         return self._run(turn, "probe", "ok", CompatibilityProbe, prompts.PROBE, "probe-v1")
@@ -121,6 +136,7 @@ class ModelAdapter:
         prior_application=None,
         passages=None,
     ):
+        ingestion = isinstance(turn, IngestionBatch)
         settings = self.settings
         started = monotonic()
         attempts = []
@@ -150,10 +166,22 @@ class ModelAdapter:
         deadline = started + settings.turn_seconds
         if not settings.openai_api_key or not settings.openai_api_key.get_secret_value().strip():
             return blocked("unconfigured")
-        if not valid_text(text, settings.message_chars):
-            return blocked("invalid_input")
         payload = text
-        if schema:
+        if ingestion:
+            if not text or not all(valid_text(passage, 24000) for passage in text):
+                return blocked("invalid_input")
+            try:
+                encoding = tiktoken.get_encoding("o200k_base")
+                if (
+                    sum(len(encoding.encode_ordinary(passage)) for passage in text)
+                    > settings.model_input_tokens
+                ):
+                    return blocked("invalid_input")
+            except (OSError, RuntimeError):
+                return blocked("unavailable")
+        elif not valid_text(text, settings.message_chars):
+            return blocked("invalid_input")
+        elif schema:
             try:
                 payload, sources = prompts.prepare(
                     settings,
@@ -171,7 +199,7 @@ class ModelAdapter:
         elif len(text.encode()) > settings.model_input_tokens:
             return blocked("invalid_input")
 
-        for retry in range(settings.provider_retries + 1):
+        for retry in range(min(settings.provider_retries + 1, settings.provider_attempts)):
             if retry:
                 delay = uniform(0.05, 0.15)
                 if monotonic() + delay >= deadline:
@@ -182,14 +210,19 @@ class ModelAdapter:
                 return blocked("deadline")
             try:
                 with provider.capacity() as dispatch:
-                    reservation = reserve(
-                        self.engine,
-                        settings,
-                        turn,
-                        embedding=schema is None,
-                        retry=bool(retry),
-                        deadline=deadline,
-                    )
+                    if ingestion:
+                        reservation = reserve_ingestion(
+                            self.engine, settings, retry=retry, deadline=deadline
+                        )
+                    else:
+                        reservation = reserve(
+                            self.engine,
+                            settings,
+                            turn,
+                            embedding=schema is None,
+                            retry=bool(retry),
+                            deadline=deadline,
+                        )
                     deadline = reservation.deadline
                     reply = provider.invoke(
                         settings, schema, payload, deadline, self.transport, dispatch=dispatch
@@ -237,7 +270,7 @@ class ModelAdapter:
                 version,
                 reservation.attempt,
                 retry,
-                reservation.retries,
+                None if ingestion else reservation.retries,
                 reply.dispatched,
                 round((monotonic() - started) * 1000),
                 outcome,

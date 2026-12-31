@@ -58,7 +58,7 @@ aws ecr get-login-password | docker login --username AWS --password-stdin "${WEB
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
   --build-arg API_ORIGIN= --tag "$WEB_REPO:$IMAGE_TAG" --push ./frontend
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-  --tag "$API_REPO:$IMAGE_TAG" --push ./backend
+  --file backend/Dockerfile --tag "$API_REPO:$IMAGE_TAG" --push .
 docker logout "${WEB_REPO%%/*}"
 
 image_digest() {
@@ -126,7 +126,7 @@ If `TASK_ARN` is empty or `None`, check the ECS run-task failure details before 
 
 The init task receives RDS-managed `desk_init` credentials via `PGUSER`/`PGPASSWORD` and the verified endpoint and TLS settings via libpq variables. It uses `RUNTIME_DATABASE_URL` to provision and check the separate `desk_runtime` login. Only initialization can read the master secret. The runtime role gets application DML and required saver grants, with no role administration, extension installation or schema ownership.
 
-To load the minimal equipment fixture after successful initialization, repeat the run-task command with `--overrides '{"containerOverrides":[{"name":"init","command":["/app/.venv/bin/python","-m","app.db.seed"]}]}'` and repeat the exit checks. This repeatable seed creates no usable sign-in credentials. Full seeding and ingestion remain separate tasks.
+To load the minimal equipment fixture after successful initialization, repeat the run-task command with `--overrides '{"containerOverrides":[{"name":"init","command":["/app/.venv/bin/python","-m","app.db.seed"]}]}'` and repeat the exit checks. This repeatable seed creates no usable sign-in credentials. Full seeding and [knowledge ingestion](../data/knowledge/README.md#ingest-the-corpus) run as separate tasks.
 
 During T04, separately check `pg_available_extensions` and `pg_extension` for `vector` (expected version `0.8.6`), plus `pg_stat_ssl` for the current backend on each connection path. Test rejection with a wrong hostname, an unrelated CA and TLS disabled. Verify private connectivity, the distinct DB roles and their grants before starting services. Record the results without DSNs or secret values.
 

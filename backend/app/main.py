@@ -17,6 +17,7 @@ from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.conversations import router as conversations_router
 from app.api.health import router as health_router
+from app.api.kb import router as kb_router
 from app.api.support_actions import router as support_actions_router
 from app.api.tickets import router as tickets_router
 from app.config import load_model_settings, load_settings
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     if settings.browser_origin:
         app.state.login_throttle = LoginThrottle()
         app.include_router(auth_router)
+        app.include_router(kb_router)
         app.include_router(conversations_router)
         app.include_router(tickets_router)
         app.include_router(approvals_router)

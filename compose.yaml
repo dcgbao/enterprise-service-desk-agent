@@ -13,7 +13,9 @@ services:
 
   api:
     platform: linux/amd64
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     environment:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       CHAT_MODEL: "${CHAT_MODEL:-gpt-5.4-mini-2026-03-17}"
@@ -46,7 +48,9 @@ services:
   init:
     profiles: [tools]
     platform: linux/amd64
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     command: ["python", "-m", "app.db.initialize"]
     healthcheck:
       disable: true

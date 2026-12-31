@@ -113,6 +113,15 @@ class _Dispatch:
                 client.close()
 
 
+def valid_vector(vector, dimensions: int) -> bool:
+    if not isinstance(vector, list) or len(vector) != dimensions:
+        return False
+    if not all(type(v) in (float, int) and abs(v) <= 1e19 for v in vector):
+        return False
+    # pgvector computes cosine with float32 values. Reject zero/underflow/overflow norms.
+    return 1e-19 <= math.hypot(*vector) <= 1e19
+
+
 def _invoke(
     settings: ModelSettings,
     schema: type[Contract] | None,
@@ -121,6 +130,8 @@ def _invoke(
     transport: httpx2.MockTransport | None,
     dispatch: _Dispatch,
 ) -> Reply:
+    batch = schema is None and isinstance(payload, tuple)
+    expected_count = len(payload) if batch else 1
     inputs = outputs = None
     refused = False
     invalid_envelope = False
@@ -147,16 +158,6 @@ def _invoke(
             response.read()
             invalid_envelope = True
             body = json.loads(response.content, object_pairs_hook=_unique)
-            entries = body.get("choices" if schema else "data")
-            if not isinstance(entries, list) or len(entries) != 1:
-                raise ValueError("Unexpected response count")
-            if schema:
-                choice = entries[0]
-                message = choice.get("message") or {}
-                # Classify filters before the SDK tries to parse a partial completion.
-                refused = choice.get("finish_reason") == "content_filter" or bool(
-                    message.get("refusal")
-                )
             expected = settings.chat_model if schema else settings.embedding_model
             if body.get("model") != expected:
                 raise ValueError("Unexpected model")
@@ -176,6 +177,26 @@ def _invoke(
                     and (type(total) is not int or total != inputs + outputs)
                 ):
                     inputs = outputs = None
+            entries = body.get("choices" if schema else "data")
+            if not isinstance(entries, list) or len(entries) != expected_count:
+                raise ValueError("Unexpected response count")
+            if schema:
+                choice = entries[0]
+                message = choice.get("message") or {}
+                # Classify filters before the SDK tries to parse a partial completion.
+                refused = choice.get("finish_reason") == "content_filter" or bool(
+                    message.get("refusal")
+                )
+            elif any(
+                type(entry.get("index")) is not int
+                or entry["index"] != index
+                or (
+                    isinstance(entry.get("embedding"), list)
+                    and not valid_vector(entry["embedding"], settings.embedding_dimensions)
+                )
+                for index, entry in enumerate(entries)
+            ):
+                raise ValueError("Invalid embedding entries")
             if refused:
                 raise ValueError("Refused")
             if schema is CompatibilityProbe:
@@ -211,12 +232,16 @@ def _invoke(
             ) as client,
         ):
             if schema is None:
-                vector = settings.embeddings(timeout, client).embed_query(payload)
-                if len(vector) != settings.embedding_dimensions or not all(
-                    type(v) in (float, int) and math.isfinite(v) for v in vector
+                embeddings = settings.embeddings(timeout, client)
+                if batch:
+                    vectors = embeddings.embed_documents(list(payload), chunk_size=expected_count)
+                else:
+                    vectors = [embeddings.embed_query(payload)]
+                if len(vectors) != expected_count or not all(
+                    valid_vector(vector, settings.embedding_dimensions) for vector in vectors
                 ):
                     raise ValueError("Invalid embedding")
-                outcome, value = "success", vector
+                outcome, value = "success", vectors if batch else vectors[0]
             elif schema is CompatibilityProbe:
                 bound = settings.chat(timeout, client).bind_tools(
                     [CompatibilityProbe],

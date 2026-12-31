@@ -7,7 +7,7 @@ ENV TIKTOKEN_CACHE_DIR=/app/tokenizers
 FROM base AS dependencies
 COPY --from=ghcr.io/astral-sh/uv:0.11.2@sha256:a4b988852921cbd194dcb3dfe7e355a19ecfd77563fb821ad9d2cd6582212055 /uv /usr/local/bin/uv
 ENV UV_PYTHON_DOWNLOADS=never
-COPY pyproject.toml uv.lock ./
+COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
 RUN .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
@@ -17,9 +17,10 @@ COPY --from=dependencies /app/tokenizers /app/tokenizers
 ENV PATH="/app/.venv/bin:${PATH}"
 RUN useradd --no-create-home --user-group --uid 10001 app
 COPY --from=dependencies /app/.venv /app/.venv
-COPY app ./app
-COPY migrations ./migrations
-COPY aws-rds-seoul-ca.crt /etc/ssl/certs/aws-rds.pem
+COPY backend/app ./app
+COPY backend/migrations ./migrations
+COPY data/knowledge ./data/knowledge
+COPY backend/aws-rds-seoul-ca.crt /etc/ssl/certs/aws-rds.pem
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=2 \
