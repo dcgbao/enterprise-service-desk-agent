@@ -116,14 +116,13 @@ def test_approval_decision_response_contract(result_code):
 
 
 def test_support_action_request_validation():
-    for action in ("start", "complete", "record_work", "resolve"):
+    for action in ("start", "complete", "record_work", "resolve", "reconcile", "retry", "close_failed"):
         req = SupportActionRequest(action=action, revision=1, ticket_version=2)
         assert req.action == action
         assert req.revision == 1
         assert req.ticket_version == 2
 
     for payload in (
-        {"action": "retry", "revision": 1, "ticket_version": 2},
         {"action": "unknown", "revision": 1, "ticket_version": 2},
         {"action": "start", "revision": 0, "ticket_version": 2},
         {"action": "start", "revision": True, "ticket_version": 2},

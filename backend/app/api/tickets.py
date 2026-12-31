@@ -20,6 +20,7 @@ from app.services.approvals import get_ticket_approval
 from app.services.authorization import Actor, Inaccessible
 from app.services.intake import InvalidInput, confirm_and_create
 from app.services.receipts import validate_idempotency_key
+from app.services.revisions import revise_ticket
 from app.services.ticket_views import (
     TicketDetail,
     TicketSummary,
@@ -114,3 +115,45 @@ def create_ticket(
     if result.snapshot.get("approval_id"):
         request.app.state.recovery.handoff(result.snapshot["approval_id"], correlation_id)
     return JSONResponse(content=result.snapshot, status_code=result.http_status)
+
+
+class ReviseTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: StrictInt = Field(ge=1)
+    ticket_version: StrictInt = Field(ge=1)
+    item_id: UUID | None = None
+    quantity: StrictInt | None = Field(default=None, ge=1, le=5)
+    app_id: UUID | None = None
+    level: Literal["read_only", "edit"] | None = None
+    justification: str | None = Field(default=None, max_length=2000)
+
+
+class RevisionResponse(BaseModel):
+    ticket_id: UUID
+    approval_id: UUID | None
+    revision: int
+    ticket_version: int
+    result_code: Literal["revised", "needs_attention"]
+
+
+@router.patch("/{ticket_id}", response_model=RevisionResponse)
+def patch_ticket(
+    ticket_id: UUID,
+    body: ReviseTicketRequest,
+    request: Request,
+    actor: Annotated[Actor, Depends(current_actor)],
+) -> RevisionResponse:
+    correlation_id = request.state.correlation_id
+    snapshot = revise_ticket(
+        request.app.state.database.engine,
+        actor,
+        ticket_id,
+        body.revision,
+        body.ticket_version,
+        body.model_dump(exclude={"revision", "ticket_version"}, exclude_unset=True),
+        _require_idempotency_key(request),
+        correlation_id,
+    )
+    if snapshot["approval_id"]:
+        request.app.state.recovery.handoff(snapshot["approval_id"], correlation_id)
+    return RevisionResponse.model_validate(snapshot)

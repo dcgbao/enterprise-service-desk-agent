@@ -1580,3 +1580,456 @@ def test_stale_access_owner_requires_new_approval_before_start(postgres, monkeyp
                 db.execute(
                     "DELETE FROM user_roles WHERE user_id=%s AND role='approver'", (SUPPORT,)
                 )
+
+
+def revise(client, headers, tid, rev, version, **fields):
+    return client.patch(
+        f"/api/tickets/{tid}",
+        headers=headers,
+        json={"revision": rev, "ticket_version": version, **fields},
+    )
+
+
+def support_action(client, headers, tid, action, version, rev=1, **fields):
+    return client.post(
+        f"/api/tickets/{tid}/support-actions",
+        headers=headers,
+        json={"action": action, "revision": rev, "ticket_version": version, **fields},
+    )
+
+
+def submit_equipment(client, headers, text=TEXT):
+    cid = create(client, headers)
+    send(client, headers, cid, message(text))
+    result = confirm(client, keyed(headers), cid)
+    assert result.status_code == 201
+    return result.json()
+
+
+def test_ac05_rejection_revision_reapproval_and_permanent_edit_lock(postgres):
+    add_headset(postgres)
+    with browser(chat(COMPLETE), chat(COMPLETE)) as (client, _):
+        requester = login(client, postgres)
+        rejected = submit_equipment(client, requester)
+        approved = submit_equipment(client, requester)
+        tid, old = approved["ticket_id"], approved["approval_id"]
+        manager = login(client, postgres, "manager")
+        assert (
+            decision(client, keyed(manager), rejected["approval_id"], reject=True).status_code
+            == 200
+        )
+        assert decision(client, keyed(manager), old).status_code == 200
+        assert revise(client, keyed(manager), tid, 1, 2, quantity=2).status_code == 404
+
+        requester = login(client, postgres)
+        rejection = client.get(f"/api/tickets/{rejected['ticket_id']}").json()
+        assert rejection["status"] == "Rejected"
+        assert rejection["timeline"][-1]["public_note"] == "Unsupported requirement"
+        assert (
+            revise(client, keyed(requester), rejected["ticket_id"], 1, 2, quantity=2).status_code
+            == 409
+        )
+        assert revise(client, keyed(requester), tid, 1, 1, quantity=2).status_code == 409
+        assert revise(client, keyed(requester), tid, 1, 2, quantity=6).status_code == 422
+        assert revise(client, keyed(requester), tid, 1, 2, app_id=str(uuid4())).status_code == 422
+        original = client.get(f"/api/tickets/{tid}").json()
+        key = keyed(requester)
+        response = revise(client, key, tid, 1, 2, justification="Client training")
+        assert response.status_code == 200
+        revised = response.json()
+        assert (revised["revision"], revised["ticket_version"]) == (2, 3)
+        assert revise(client, key, tid, 1, 2, justification="Client training").json() == revised
+        assert revise(client, key, tid, 1, 2, justification="Different").status_code == 409
+        detail = client.get(f"/api/tickets/{tid}").json()
+        assert detail["response_due_at"] == original["response_due_at"]
+        assert detail["status"] == "Pending approval"
+        new = revised["approval_id"]
+        assert new != old and checkpoint(client, "approval", new).interrupts
+
+        support = login(client, postgres, "support")
+        assert support_action(client, keyed(support), tid, "start", 2).status_code == 404
+        manager = login(client, postgres, "manager")
+        stale = client.post(
+            f"/api/approvals/{old}/decision",
+            headers=keyed(manager),
+            json={"decision": "approve", "revision": 2, "ticket_version": 3},
+        )
+        assert stale.status_code == 409
+        approved_v2 = client.post(
+            f"/api/approvals/{new}/decision",
+            headers=keyed(manager),
+            json={"decision": "approve", "revision": 2, "ticket_version": 3},
+        )
+        assert approved_v2.status_code == 200
+        support = login(client, postgres, "support")
+        assert support_action(client, keyed(support), tid, "start", 4, rev=1).status_code == 409
+        assert support_action(client, keyed(support), tid, "start", 4, rev=2).status_code == 200
+        requester = login(client, postgres)
+        assert revise(client, keyed(requester), tid, 2, 5, quantity=2).status_code == 409
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT count(*) FROM equipment_allocations WHERE ticket_id=%s", (tid,)
+            ).fetchone() == (0,)
+            assert db.execute(
+                "SELECT invalidated_at IS NOT NULL FROM approvals WHERE id=%s", (old,)
+            ).fetchone() == (True,)
+
+
+def test_racing_revision_and_decision_only_one_can_use_expected_version(postgres):
+    from app.services.approvals import record_decision
+    from app.services.revisions import revise_ticket
+
+    with browser(chat(COMPLETE)) as (client, _):
+        ticket = submit_equipment(client, login(client, postgres))
+        tid, aid = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+        requester = Actor(REQUESTER, "Requester", frozenset({Role.REQUESTER}))
+        owner = Actor(MANAGER, "Manager", frozenset({Role.APPROVER}))
+        barrier = Barrier(2)
+        engine = client.app.state.database.engine
+
+        def change():
+            barrier.wait(timeout=5)
+            return revise_ticket(
+                engine, requester, tid, 1, 1, {"justification": "New reason"}, str(uuid4()), uuid4()
+            )
+
+        def approve():
+            barrier.wait(timeout=5)
+            return record_decision(
+                engine,
+                owner,
+                approval_id=aid,
+                decision="approve",
+                revision=1,
+                ticket_version=1,
+                idempotency_key=str(uuid4()),
+                correlation_id=uuid4(),
+            )
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(fn) for fn in (change, approve)]
+            errors = [future.exception(timeout=8) for future in futures]
+        assert sum(isinstance(error, Conflict) for error in errors) == 1
+        assert sum(error is None for error in errors) == 1
+        with postgres[0].connect() as db:
+            assert db.execute("SELECT version FROM tickets WHERE id=%s", (tid,)).fetchone() == (2,)
+
+
+def failing_equipment(postgres, client, name, *, quantity=1):
+    item = uuid4()
+    with postgres[0].connect() as db:
+        db.execute(
+            "INSERT INTO equipment_items (id,normalized_name,active) VALUES (%s,%s,true)",
+            (item, name),
+        )
+    ticket = submit_equipment(
+        client, login(client, postgres), f"I need {quantity} {name} for phone calls"
+    )
+    manager = login(client, postgres, "manager")
+    assert decision(client, keyed(manager), ticket["approval_id"]).status_code == 200
+    support = login(client, postgres, "support")
+    tid = ticket["ticket_id"]
+    assert support_action(client, keyed(support), tid, "start", 2).status_code == 200
+    failure = support_action(client, keyed(support), tid, "complete", 3)
+    assert failure.status_code == 200 and failure.json()["result_code"] == "needs_attention"
+    return item, ticket, support
+
+
+def test_equipment_retry_replays_once_and_keeps_first_start(postgres):
+    name = "retry handset"
+    proposal = chat(intake(item=name, quantity=2, justification="phone calls"))
+    with browser(proposal) as (client, _):
+        item, ticket, support = failing_equipment(postgres, client, name, quantity=2)
+        tid = ticket["ticket_id"]
+        with postgres[0].connect() as db:
+            (started,) = db.execute(
+                "SELECT fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+            ).fetchone()
+            assert db.execute(
+                "SELECT count(*) FROM equipment_allocations WHERE ticket_id=%s", (tid,)
+            ).fetchone() == (0,)
+            for index in range(2):
+                db.execute(
+                    "INSERT INTO assets (asset_tag,item_id) VALUES (%s,%s)",
+                    (f"RETRY-{index}", item),
+                )
+        key = keyed(support)
+        retry = support_action(client, key, tid, "retry", 4)
+        assert retry.status_code == 200 and retry.json()["result_code"] == "in_progress"
+        assert support_action(client, key, tid, "retry", 4).json() == retry.json()
+        done = support_action(client, keyed(support), tid, "complete", 5)
+        assert done.status_code == 200 and done.json()["result_code"] == "fulfilled"
+        assert support_action(client, key, tid, "retry", 4).json() == retry.json()
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+            ).fetchone() == (started,)
+            assert db.execute(
+                "SELECT count(*) FROM equipment_allocations WHERE ticket_id=%s", (tid,)
+            ).fetchone() == (2,)
+
+
+def test_close_requires_absence_unrecoverable_routing_and_reason(postgres):
+    name = "retired adaptor"
+    with browser(chat(intake(item=name, quantity=1, justification="phone calls"))) as (client, _):
+        item, ticket, support = failing_equipment(postgres, client, name)
+        tid = ticket["ticket_id"]
+        assert (
+            support_action(
+                client, keyed(support), tid, "close_failed", 4, note="Out of stock"
+            ).status_code
+            == 409
+        )
+        with postgres[0].connect() as db:
+            db.execute("UPDATE equipment_items SET active=false WHERE id=%s", (item,))
+        recorded = support_action(
+            client, keyed(support), tid, "record_work", 4, note="Item retired"
+        )
+        assert recorded.status_code == 200
+        assert support_action(client, keyed(support), tid, "retry", 5).status_code == 409
+        assert support_action(client, keyed(support), tid, "close_failed", 5).status_code == 422
+        key = keyed(support)
+        closed = support_action(client, key, tid, "close_failed", 5, note="Catalog item retired")
+        assert closed.status_code == 200 and closed.json()["result_code"] == "failed"
+        assert (
+            support_action(client, key, tid, "close_failed", 5, note="Catalog item retired").json()
+            == closed.json()
+        )
+        assert support_action(client, keyed(support), tid, "retry", 6).status_code == 409
+
+
+def test_access_retry_uses_distinct_receipt_and_recovers_after_restart(postgres, monkeypatch):
+    name = "Retry Workspace"
+    app_id = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only")) as (client, _):
+        ticket = submit_access(client, login(client, postgres), name)
+        tid, aid = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+        manager = login(client, postgres, "manager")
+        with monkeypatch.context() as patch:
+            patch.setattr(access, "simulate_grant", lambda *_: None)
+            assert decision(client, keyed(manager), aid).status_code == 200
+        assert checkpoint(client, "approval", aid).values["phase"] == "access_handed_off"
+        support = login(client, postgres, "support")
+        key = keyed(support)
+        with monkeypatch.context() as patch:
+            patch.setattr(client.app.state.recovery, "recover_ticket", lambda *_: None)
+            retry = support_action(client, key, tid, "retry", 4)
+            assert retry.status_code == 200 and retry.json()["result_code"] == "in_progress"
+        with postgres[0].connect() as db:
+            (started,) = db.execute(
+                "SELECT fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+            ).fetchone()
+    with Database(postgres[0].runtime()) as database:
+        recovery = ApprovalRecovery(database)
+        recovery.scan()
+        recovery.recover_ticket(tid, uuid4())
+    with postgres[0].connect() as db:
+        assert db.execute(
+            "SELECT status,fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+        ).fetchone() == ("Fulfilled", started)
+        assert db.execute(
+            "SELECT count(*) FROM access_grants WHERE app_id=%s", (app_id,)
+        ).fetchone() == (1,)
+        assert db.execute(
+            "SELECT response_snapshot->>'result_code' FROM command_receipts WHERE resource_id=%s "
+            "AND operation='access.complete' ORDER BY idempotency_key",
+            (tid,),
+        ).fetchall() == [("needs_attention",), ("fulfilled",)]
+
+
+def test_recovery_verifies_full_allocation_and_blocks_partial_retry(postgres):
+    name = "recovery handset"
+    with browser(chat(intake(item=name, quantity=2, justification="phone calls"))) as (client, _):
+        item, ticket, support = failing_equipment(postgres, client, name, quantity=2)
+        tid = UUID(ticket["ticket_id"])
+
+        def allocation(db, suffix):
+            (asset,) = db.execute(
+                "INSERT INTO assets (asset_tag,item_id) VALUES (%s,%s) RETURNING id",
+                (f"RECOVERY-{suffix}", item),
+            ).fetchone()
+            db.execute(
+                "INSERT INTO equipment_allocations (asset_id,item_id,requester_id,ticket_id,rev) "
+                "VALUES (%s,%s,%s,%s,1)",
+                (asset, item, REQUESTER, tid),
+            )
+
+        with postgres[0].connect() as db:
+            allocation(db, 1)
+        assert support_action(client, keyed(support), tid, "retry", 4).status_code == 409
+        assert (
+            support_action(
+                client, keyed(support), tid, "close_failed", 4, note="Uncertain"
+            ).status_code
+            == 409
+        )
+        unverified = support_action(client, keyed(support), tid, "reconcile", 4)
+        assert (
+            unverified.status_code == 200 and unverified.json()["result_code"] == "needs_attention"
+        )
+        with postgres[0].connect() as db:
+            allocation(db, 2)
+        key = keyed(support)
+        verified = support_action(client, key, tid, "reconcile", 5)
+        assert verified.status_code == 200 and verified.json()["result_code"] == "fulfilled"
+        assert support_action(client, key, tid, "reconcile", 5).json() == verified.json()
+
+
+def test_access_retry_after_owner_change_needs_fresh_approval_same_revision(postgres, monkeypatch):
+    name = "Retry Owner Workspace"
+    app_id = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only")) as (client, _):
+        ticket = submit_access(client, login(client, postgres), name)
+        tid, old = ticket["ticket_id"], ticket["approval_id"]
+        manager = keyed(login(client, postgres, "manager"))
+        with monkeypatch.context() as patch:
+            patch.setattr(access, "simulate_grant", lambda *_: None)
+            assert decision(client, manager, old).status_code == 200
+        with postgres[0].connect() as db:
+            (started,) = db.execute(
+                "SELECT fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+            ).fetchone()
+            db.execute("INSERT INTO user_roles VALUES (%s,'approver')", (SUPPORT,))
+            db.execute("UPDATE applications SET owner_id=%s WHERE id=%s", (SUPPORT, app_id))
+        try:
+            requester = login(client, postgres)
+            assert (
+                revise(client, keyed(requester), tid, 1, 4, justification="New reason").status_code
+                == 409
+            )
+            support = login(client, postgres, "support")
+            rerouted = support_action(client, keyed(support), tid, "retry", 4)
+            assert (
+                rerouted.status_code == 200
+                and rerouted.json()["result_code"] == "reapproval_required"
+            )
+            new = rerouted.json()["approval_id"]
+            assert new != old and checkpoint(client, "approval", new).interrupts
+            approved = client.post(
+                f"/api/approvals/{new}/decision",
+                headers=keyed(support),
+                json={"decision": "approve", "revision": 1, "ticket_version": 5},
+            )
+            assert approved.status_code == 200
+            with postgres[0].connect() as db:
+                assert db.execute(
+                    "SELECT status,current_rev,fulfillment_started_at FROM tickets WHERE id=%s",
+                    (tid,),
+                ).fetchone() == ("Fulfilled", 1, started)
+                assert db.execute(
+                    "SELECT count(*) FROM access_grants WHERE app_id=%s", (app_id,)
+                ).fetchone() == (1,)
+        finally:
+            with postgres[0].connect() as db:
+                db.execute(
+                    "DELETE FROM user_roles WHERE user_id=%s AND role='approver'", (SUPPORT,)
+                )
+
+
+@pytest.mark.parametrize(("count", "status"), [(1, "Needs attention"), (2, "Fulfilled")])
+def test_periodic_recovery_checks_interrupted_equipment_allocations(postgres, count, status):
+    name = f"recovery cable {count}"
+    item = uuid4()
+    with postgres[0].connect() as db:
+        db.execute(
+            "INSERT INTO equipment_items (id,normalized_name,active) VALUES (%s,%s,true)",
+            (item, name),
+        )
+    with browser(chat(intake(item=name, quantity=2, justification="phone calls"))) as (client, _):
+        ticket = submit_equipment(
+            client, login(client, postgres), f"I need 2 {name} for phone calls"
+        )
+        assert (
+            decision(
+                client, keyed(login(client, postgres, "manager")), ticket["approval_id"]
+            ).status_code
+            == 200
+        )
+        tid = UUID(ticket["ticket_id"])
+        support = login(client, postgres, "support")
+        assert support_action(client, keyed(support), tid, "start", 2).status_code == 200
+        with postgres[0].connect() as db:
+            for index in range(count):
+                (asset,) = db.execute(
+                    "INSERT INTO assets (asset_tag,item_id) VALUES (%s,%s) RETURNING id",
+                    (f"INTERRUPTED-{count}-{index}", item),
+                ).fetchone()
+                db.execute(
+                    "INSERT INTO equipment_allocations (asset_id,item_id,requester_id,ticket_id,rev) "
+                    "VALUES (%s,%s,%s,%s,1)",
+                    (asset, item, REQUESTER, tid),
+                )
+    with Database(postgres[0].runtime()) as database:
+        recovery = ApprovalRecovery(database)
+        # The scan checks a bounded, ordered batch, so unrelated active work cannot hide this attempt.
+        for _ in range(3):
+            recovery.scan()
+    with postgres[0].connect() as db:
+        assert db.execute("SELECT status,version FROM tickets WHERE id=%s", (tid,)).fetchone() == (
+            status,
+            4,
+        )
+        assert db.execute(
+            "SELECT count(*) FROM equipment_allocations WHERE ticket_id=%s", (tid,)
+        ).fetchone() == (count,)
+        assert db.execute(
+            "SELECT count(*) FROM command_receipts WHERE operation='ticket.reconcile' AND resource_id=%s",
+            (tid,),
+        ).fetchone() == (1,)
+
+
+def test_recovery_reroutes_consumed_equipment_handoff_before_start(postgres):
+    with browser(chat(COMPLETE)) as (client, _):
+        ticket = submit_equipment(client, login(client, postgres))
+        tid, old = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+        assert decision(client, keyed(login(client, postgres, "manager")), old).status_code == 200
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT workflow_consumed_at IS NOT NULL FROM approvals WHERE id=%s", (old,)
+            ).fetchone() == (True,)
+            db.execute("INSERT INTO user_roles VALUES (%s,'approver')", (SUPPORT,))
+            db.execute("UPDATE users SET manager_id=%s WHERE id=%s", (SUPPORT, REQUESTER))
+    try:
+        with Database(postgres[0].runtime()) as database:
+            recovery = ApprovalRecovery(database)
+            for _ in range(3):
+                recovery.scan()
+        with postgres[0].connect() as db:
+            (replacement,) = db.execute(
+                "SELECT id FROM approvals WHERE ticket_id=%s AND approver_id=%s AND invalidated_at IS NULL",
+                (tid, SUPPORT),
+            ).fetchone()
+            assert replacement != old
+            assert db.execute(
+                "SELECT current_rev,status,fulfillment_started_at FROM tickets WHERE id=%s", (tid,)
+            ).fetchone() == (1, "Pending approval", None)
+    finally:
+        with postgres[0].connect() as db:
+            db.execute("UPDATE users SET manager_id=%s WHERE id=%s", (MANAGER, REQUESTER))
+            db.execute("DELETE FROM user_roles WHERE user_id=%s AND role='approver'", (SUPPORT,))
+
+
+def test_access_revision_revalidates_level_and_grants_against_fresh_approval(postgres):
+    name = "Revision Access"
+    app = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only")) as (client, _):
+        headers = login(client, postgres)
+        ticket = submit_access(client, headers, name)
+        tid, old = ticket["ticket_id"], ticket["approval_id"]
+        assert revise(client, keyed(headers), tid, 1, 1, level="edit").status_code == 422
+        assert client.get(f"/api/tickets/{tid}").json()["ticket_version"] == 1
+        result = revise(client, keyed(headers), tid, 1, 1, justification="Customer handover")
+        assert result.status_code == 200
+        new = result.json()["approval_id"]
+        manager = login(client, postgres, "manager")
+        assert decision(client, keyed(manager), old).status_code == 409
+        response = client.post(
+            f"/api/approvals/{new}/decision",
+            headers=keyed(manager),
+            json={"decision": "approve", "revision": 2, "ticket_version": 2},
+        )
+        assert response.status_code == 200
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT rev,level FROM access_grants WHERE app_id=%s", (app,)
+            ).fetchall() == [(2, "read_only")]

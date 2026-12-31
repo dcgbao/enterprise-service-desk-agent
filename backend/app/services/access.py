@@ -91,8 +91,6 @@ def _matches_source(db, grant, ticket, revision):
 
 def verified_outcome(db, ticket: Ticket, revision: Revision) -> str | None:
     """Check the exact entitlement and the committed success event before replay."""
-    if ticket.status != "Fulfilled":
-        return None
     grant = _entitlement(db, ticket, revision)
     if not grant or not _matches_source(db, grant, ticket, revision):
         return None
@@ -125,12 +123,35 @@ def _snapshot(ticket, approval, result):
     }
 
 
-def _key(ticket, approval):
-    return f"{ticket.id}/{approval.rev}/{approval.id}"
+def _retry_event(db, ticket, approval):
+    return db.scalar(
+        select(TicketEvent)
+        .where(
+            TicketEvent.ticket_id == ticket.id,
+            TicketEvent.rev == approval.rev,
+            TicketEvent.action == "retried",
+            TicketEvent.audit_details["approval_id"].as_string() == str(approval.id),
+        )
+        .order_by(TicketEvent.occurred_at.desc(), TicketEvent.id.desc())
+        .limit(1)
+    )
+
+
+def retry_authorization(db, ticket, approval):
+    retry = _retry_event(db, ticket, approval)
+    if retry and retry.audit_details.get("attempt_version") == ticket.version:
+        return retry
+    return None
+
+
+def _key(db, ticket, approval):
+    key = f"{ticket.id}/{approval.rev}/{approval.id}"
+    retry = _retry_event(db, ticket, approval)
+    return f"{key}/retry/{retry.audit_details['attempt_version']}" if retry else key
 
 
 def _receipt(db, ticket, approval, operation, result):
-    key = _key(ticket, approval)
+    key = _key(db, ticket, approval)
     snapshot = _snapshot(ticket, approval, result)
     record_receipt(
         db,
@@ -146,7 +167,7 @@ def _receipt(db, ticket, approval, operation, result):
 
 
 def _saved(db, ticket, approval, operation):
-    key = _key(ticket, approval)
+    key = _key(db, ticket, approval)
     receipt = find_receipt(db, SYSTEM_PRINCIPAL, operation, key)
     if receipt:
         require_matching_digest(receipt, compute_input_digest(operation, {"scope": key}))
@@ -259,20 +280,24 @@ def _start(engine, approval_id, correlation_id):
                 or _saved(db, ticket, approval, START)
                 or _snapshot(ticket, approval, "needs_attention")
             )
-        if approval.workflow_consumed_at:
-            raise Conflict
-        if ticket.status == "In progress" and ticket.fulfillment_started_at:
+        if (
+            ticket.status == "In progress"
+            and ticket.fulfillment_started_at
+            and (not approval.workflow_consumed_at or retry_authorization(db, ticket, approval))
+        ):
             return None
-        if ticket.status != "Approved" or ticket.fulfillment_started_at:
+        if ticket.status != "Approved" or approval.workflow_consumed_at:
             raise Conflict
         reason = _block_reason(db, ticket, approval, revision)
-        if reason and reason != "requester_role_revoked":
+        if reason and reason != "requester_role_revoked" and ticket.fulfillment_started_at is None:
             # The approval recovery path rechecks and repairs a stale pre-start route.
             raise Conflict
         if reason:
             return _handoff(db, ticket, approval, correlation_id, reason, START)
         now = datetime.now(UTC)
-        ticket.status, ticket.fulfillment_started_at = "In progress", now
+        ticket.status = "In progress"
+        if ticket.fulfillment_started_at is None:
+            ticket.fulfillment_started_at = now
         ticket.version += 1
         ticket.updated_at = now
         db.add(
@@ -305,12 +330,19 @@ def _complete(engine, approval_id, correlation_id):
             saved = _saved(db, ticket, approval, COMPLETE)
             if saved:
                 return saved
+        retry = retry_authorization(db, ticket, approval)
         if (
             ticket.status != "In progress"
             or not ticket.fulfillment_started_at
-            or approval.workflow_consumed_at
+            or (approval.workflow_consumed_at and not retry)
         ):
             raise Conflict
+        if retry:
+            assignee, _ = resolve_support_assignee(db, ticket)
+            if not assignee or assignee != ticket.support_id or assignee != retry.actor_id:
+                return _handoff(
+                    db, ticket, approval, correlation_id, "support_authority_changed", COMPLETE
+                )
         reason = _block_reason(db, ticket, approval, revision)
         if reason:
             return _handoff(db, ticket, approval, correlation_id, reason, COMPLETE)

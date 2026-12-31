@@ -76,7 +76,8 @@ access. Historical turn responses keep their original snapshot.
   `complete` for equipment in progress. These are state-based hints. The support
   endpoint rechecks the version, approval and assignment before acting.
   The approval projection offers `approve` and `reject` while actionable.
-  Requester ticket edits belong to T16.
+  Eligible requester tickets offer `revise`. Assigned support work in
+  `Needs attention` offers the recovery actions below.
 
 ## Native tools for T13
 
@@ -120,3 +121,26 @@ outcome while the source ticket reference stays in restricted audit data.
 Unverified outcomes are assigned to IT Support in `Needs attention`.
 The bounded approval scan resumes interrupted fulfillment and marks a workflow
 consumed after its verified outcome or support handoff is checkpointed.
+
+
+## Ticket revision and recovery
+
+Send `PATCH /api/tickets/{ticket_id}` with an `Idempotency-Key`, current
+`revision` and `ticket_version`, and the material fields to change. Equipment
+accepts `item_id`, `quantity`, and `justification`. Access accepts `app_id`,
+`level`, and `justification`. A valid edit appends a revision and invalidates
+its previous approval. A change of authority alone uses a fresh approval on
+the same revision. The first fulfillment start permanently closes editing.
+
+The assigned Support User can submit `record_work`, `reconcile`, `retry`, or
+`close_failed` for equipment or access in `Needs attention` through the existing
+support-actions endpoint. Include the current `revision` and `ticket_version`
+and an `Idempotency-Key`. Recording work and closing require a `note`.
+Reconciliation checks the exact committed effect. Retry and closure require
+verified absence. If approval is stale and routing is possible, retry opens a
+fresh approval. Closure requires a current validation or routing blocker.
+
+Retry preserves the first start time. Equipment uses the existing manual
+completion command. The access executor continues an authorized retry after
+commit using a distinct attempt receipt. Bounded recovery scans reconcile
+interrupted fulfillment and pending handoffs using PostgreSQL records.

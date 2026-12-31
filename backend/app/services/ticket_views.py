@@ -22,12 +22,11 @@ from app.services.authorization import (
     Inaccessible,
     Role,
     active_role,
+    can_revise,
     requester_tickets,
     support_actions,
     support_tickets,
 )
-from app.services.fulfillment import EQUIPMENT_FULFILLMENT_ACTIONS
-from app.services.support import SOFTWARE_SUPPORT_ACTIONS
 
 TicketView = Literal["requester", "support"]
 
@@ -43,7 +42,18 @@ class TicketSummary(BaseModel):
     response_due_at: datetime
     disposition_due_at: datetime
     updated_at: datetime
-    allowed_actions: list[Literal["start", "complete", "record_work", "resolve"]]
+    allowed_actions: list[
+        Literal[
+            "start",
+            "complete",
+            "record_work",
+            "resolve",
+            "revise",
+            "reconcile",
+            "retry",
+            "close_failed",
+        ]
+    ]
 
 
 class TimelineEntry(BaseModel):
@@ -56,9 +66,11 @@ class TimelineEntry(BaseModel):
 
 
 class TicketDetail(TicketSummary):
+    item_id: UUID | None
     item_name: str | None
     quantity: int | None
     justification: str | None
+    app_id: UUID | None
     app_name: str | None
     level: str | None
     product: str | None
@@ -84,12 +96,10 @@ def _query(actor: Actor, view: TicketView):
 
 
 def _summary(ticket: Ticket, revision: Revision, view: TicketView) -> TicketSummary:
-    if view == "support" and ticket.category == "equipment":
-        allowed = support_actions(ticket) & EQUIPMENT_FULFILLMENT_ACTIONS
-    elif view == "support" and ticket.category == "software":
-        allowed = support_actions(ticket) & SOFTWARE_SUPPORT_ACTIONS
+    if view == "support":
+        allowed = support_actions(ticket)
     else:
-        allowed = ()
+        allowed = ("revise",) if can_revise(ticket) else ()
     return TicketSummary(
         view=view,
         ticket_id=ticket.id,
@@ -154,9 +164,11 @@ def get_ticket(
         ).all()
         return TicketDetail(
             **_summary(ticket, revision, selected_view).model_dump(),
+            item_id=revision.item_id,
             item_name=item_name,
             quantity=revision.quantity,
             justification=revision.justification,
+            app_id=revision.app_id,
             app_name=app_name,
             level=revision.level,
             product=revision.product,

@@ -7,7 +7,7 @@ from threading import Event, Thread
 from time import monotonic
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.ai.approval import (
@@ -27,6 +27,7 @@ from app.services.approvals import (
 )
 from app.services.authorization import Conflict
 from app.services.receipts import SYSTEM_PRINCIPAL, compute_input_digest, record_receipt
+from app.services.reconciliation import recover_open_attempt
 
 
 def _repair(db, ticket, approval, correlation_id):
@@ -73,7 +74,23 @@ def _load(
         if not ticket:
             return None
         approval = db.get(Approval, approval_id, with_for_update=True)
-        if not attachment_valid(ticket, approval) or approval.workflow_consumed_at:
+        if not attachment_valid(ticket, approval):
+            return None
+        if approval.workflow_consumed_at:
+            # Equipment handoff closes the graph, but authority can change before manual start.
+            if (
+                repair_id
+                and ticket.category == "equipment"
+                and ticket.status == "Approved"
+                and ticket.fulfillment_started_at is None
+                and approval.decision == "approved"
+            ):
+                revision = db.get(Revision, (ticket.id, approval.rev))
+                if (
+                    revision
+                    and resolve_eligible_approver(db, ticket, revision)[0] != approval.approver_id
+                ):
+                    return _repair(db, ticket, approval, repair_id)
             return None
 
         if approval.decision == "rejected":
@@ -92,8 +109,11 @@ def _load(
             elif ticket.status == "In progress" and ticket.fulfillment_started_at:
                 # The executor will revalidate and either verify the effect or hand off.
                 phase = "access_ready"
-            elif ticket.status == "Approved" and ticket.fulfillment_started_at is None:
-                if resolve_eligible_approver(db, ticket, revision)[0] != approval.approver_id:
+            elif ticket.status == "Approved":
+                if (
+                    ticket.fulfillment_started_at is None
+                    and resolve_eligible_approver(db, ticket, revision)[0] != approval.approver_id
+                ):
                     return _repair(db, ticket, approval, repair_id) if repair_id else None
                 phase = "access_ready"
             else:
@@ -142,6 +162,7 @@ class ApprovalRecovery:
     def __init__(self, database: Database):
         self.database = database
         self.cursor = None
+        self.attempt_cursor = None
 
     def reconcile(self, approval_id: UUID, correlation_id: UUID | None = None) -> UUID | None:
         engine = self.database.engine
@@ -174,6 +195,60 @@ class ApprovalRecovery:
         except Exception:  # noqa: BLE001 - keep driver and checkpoint payloads private
             report("approval", "handoff_failed", correlation_id, started)
 
+    def recover_ticket(self, ticket_id: UUID, correlation_id: UUID):
+        """A receipt is already durable when the support API calls this handoff."""
+        started = monotonic()
+        try:
+            with graph_lock(self.database, f"fulfillment/{ticket_id}"):
+                approval_id = recover_open_attempt(self.database.engine, ticket_id, correlation_id)
+                if approval_id:
+                    fulfill_access(self.database.engine, approval_id, correlation_id)
+        except (Busy, Conflict):
+            report("fulfillment", "deferred", correlation_id, started)
+        except Exception:  # noqa: BLE001 - keep database details out of operational logs
+            report("fulfillment", "recovery_failed", correlation_id, started)
+
+    def _scan_attempts(self, stop):
+        query = (
+            select(Ticket.id, Ticket.status, Approval.id.label("approval_id"))
+            .outerjoin(
+                Approval,
+                and_(
+                    Approval.ticket_id == Ticket.id,
+                    Approval.rev == Ticket.current_rev,
+                    Approval.invalidated_at.is_(None),
+                ),
+            )
+            .where(
+                or_(
+                    and_(
+                        Ticket.category.in_(("equipment", "access")), Ticket.status == "In progress"
+                    ),
+                    and_(
+                        Ticket.category == "equipment",
+                        Ticket.status == "Approved",
+                        Ticket.fulfillment_started_at.is_(None),
+                        Approval.workflow_consumed_at.is_not(None),
+                    ),
+                )
+            )
+            .order_by(Ticket.id)
+            .limit(10)
+        )
+        if self.attempt_cursor:
+            query = query.where(Ticket.id > self.attempt_cursor)
+        with self.database.engine.begin() as db:
+            db.exec_driver_sql("SET LOCAL statement_timeout = 3000")
+            rows = db.execute(query).all()
+        self.attempt_cursor = rows[-1][0] if len(rows) == 10 else None
+        for ticket_id, status, approval_id in rows:
+            if stop and stop.is_set():
+                return
+            if status == "Approved":
+                self.handoff(approval_id, uuid4())
+            else:
+                self.recover_ticket(ticket_id, uuid4())
+
     def scan(self, stop: Event | None = None):
         statement = (
             select(Approval.id)
@@ -196,6 +271,8 @@ class ApprovalRecovery:
             if stop and stop.is_set():
                 break
             self.handoff(approval_id, uuid4())
+        if not stop or not stop.is_set():
+            self._scan_attempts(stop)
 
     @asynccontextmanager
     async def running(self):

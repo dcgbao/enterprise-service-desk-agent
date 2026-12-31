@@ -186,15 +186,19 @@ def require_decision(
         raise Conflict
 
 
+def can_revise(ticket: Ticket) -> bool:
+    return (
+        ticket.category in {"equipment", "access"}
+        and ticket.status in {"Pending approval", "Approved", "Needs attention"}
+        and ticket.fulfillment_started_at is None
+    )
+
+
 def require_revision(actor: Actor, ticket: Ticket, revision: int, version: int) -> None:
     if Role.REQUESTER not in actor.roles or ticket.requester_id != actor.user_id:
         raise Inaccessible
     require_version(ticket, revision, version)
-    if (
-        ticket.category not in {"equipment", "access"}
-        or ticket.status not in {"Pending approval", "Approved", "Needs attention"}
-        or ticket.fulfillment_started_at is not None
-    ):
+    if not can_revise(ticket):
         raise Conflict
 
 

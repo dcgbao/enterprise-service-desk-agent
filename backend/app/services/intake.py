@@ -1,9 +1,9 @@
 """Authoritative PostgreSQL-backed draft persistence and versioned ticket confirmation."""
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-import json
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -427,6 +427,55 @@ def _recover_competing_receipt(
     return _replay_confirmation_receipt(db, actor, conversation_id, receipt, input_digest)
 
 
+def validate_request_details(db: Session, requester: User, category: Category, fields: dict):
+    """Validate the editable request details and lock their catalog and policy rows."""
+    justification = _require_nonblank_str(
+        fields.get("justification"), detail="Business justification is required"
+    )
+    if category == Category.EQUIPMENT:
+        item_id = _parse_uuid(fields.get("item_id"), detail="Valid equipment item is required")
+        quantity = validate_quantity(fields.get("quantity"))
+        item = db.scalar(
+            select(EquipmentItem.id)
+            .where(EquipmentItem.id == item_id, EquipmentItem.active)
+            .with_for_update(read=True)
+        )
+        if item is None:
+            raise InvalidInput("Selected equipment item is not active")
+        return {
+            "item_id": item_id,
+            "quantity": quantity,
+            "justification": justification,
+        }, requester.manager_id
+
+    app_id = _parse_uuid(fields.get("app_id"), detail="Valid application is required")
+    level = fields.get("level")
+    if not isinstance(level, str) or level not in VALID_ACCESS_LEVELS:
+        raise InvalidInput("Valid access level is required")
+    application = db.scalar(
+        select(Application)
+        .where(
+            Application.id == app_id,
+            Application.active,
+        )
+        .with_for_update(read=True)
+    )
+    if application is None:
+        raise InvalidInput("Selected application is not active")
+    rule = db.scalar(
+        select(AccessRule.app_id)
+        .where(
+            AccessRule.app_id == app_id,
+            AccessRule.level == level,
+            AccessRule.department == requester.department,
+        )
+        .with_for_update(read=True)
+    )
+    if rule is None:
+        raise InvalidInput("Requested access level is not permitted for your department")
+    return {"app_id": app_id, "level": level, "justification": justification}, application.owner_id
+
+
 def _confirm_and_create_tx(
     db: Session,
     actor: Actor,
@@ -506,58 +555,17 @@ def _confirm_and_create_tx(
     support_id: UUID | None = None
     revision_fields: dict[str, Any] = {}
 
+    if category in {Category.EQUIPMENT, Category.ACCESS}:
+        revision_fields, route = validate_request_details(db, requester, category, fields)
     if category == Category.EQUIPMENT:
-        item_id = _parse_uuid(fields.get("item_id"), detail="Valid equipment item is required")
-        quantity = validate_quantity(fields.get("quantity"))
-        justification = _require_nonblank_str(
-            fields.get("justification"), detail="Business justification is required"
-        )
-        item = db.scalar(
-            select(EquipmentItem)
-            .where(EquipmentItem.id == item_id, EquipmentItem.active)
-            .with_for_update(read=True)
-        )
-        if item is None:
-            raise InvalidInput("Selected equipment item is not active")
-        approver_id = _lock_eligible_approver(db, requester.manager_id, requester.id, "Direct Manager")
+        approver_id = _lock_eligible_approver(db, route, requester.id, "Direct Manager")
         ticket_status = "Pending approval"
-        revision_fields = {
-            "item_id": item.id,
-            "quantity": quantity,
-            "justification": justification,
-        }
     elif category == Category.ACCESS:
-        app_id = _parse_uuid(fields.get("app_id"), detail="Valid application is required")
-        level = fields.get("level")
-        if not isinstance(level, str) or level not in VALID_ACCESS_LEVELS:
-            raise InvalidInput("Valid access level is required")
-        justification = _require_nonblank_str(
-            fields.get("justification"), detail="Business justification is required"
-        )
-        application = db.scalar(
-            select(Application)
-            .where(Application.id == app_id, Application.active)
-            .with_for_update(read=True)
-        )
-        if application is None:
-            raise InvalidInput("Selected application is not active")
-        rule = db.scalar(
-            select(AccessRule)
-            .where(
-                AccessRule.app_id == application.id,
-                AccessRule.level == level,
-                AccessRule.department == requester.department,
-            )
-            .with_for_update(read=True)
-        )
-        if rule is None:
-            raise InvalidInput("Requested access level is not permitted for your department")
-
         existing_grant = db.scalar(
             select(AccessGrant.ticket_id).where(
                 AccessGrant.requester_id == requester.id,
-                AccessGrant.app_id == application.id,
-                AccessGrant.level == level,
+                AccessGrant.app_id == revision_fields["app_id"],
+                AccessGrant.level == revision_fields["level"],
             )
         )
         if existing_grant is not None:
@@ -592,15 +600,8 @@ def _confirm_and_create_tx(
             )
             return ConfirmationResult(http_status=200, snapshot=snapshot, replayed=False)
 
-        approver_id = _lock_eligible_approver(
-            db, application.owner_id, requester.id, "Application Owner"
-        )
+        approver_id = _lock_eligible_approver(db, route, requester.id, "Application Owner")
         ticket_status = "Pending approval"
-        revision_fields = {
-            "app_id": application.id,
-            "level": level,
-            "justification": justification,
-        }
     else:
         product = _require_nonblank_str(
             fields.get("product"),
