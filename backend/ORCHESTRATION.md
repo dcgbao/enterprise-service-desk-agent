@@ -50,7 +50,7 @@ approval ends at support handoff. T07 revalidates authority before fulfillment.
 
 Software intake saves details. Guidance, citations, resolution feedback and
 escalation remain for T14. A feedback command has no eligible wait yet and
-returns 409. Approved access stays unconsumed pending T15 grant execution.
+returns 409. Application access uses the internal approval fulfillment path below.
 
 ## Ticket reads for T10
 
@@ -104,3 +104,19 @@ up to ten eligible choices or owned resources. Related-ticket matching returns
 up to three owned nonterminal tickets using the current revision. A proposal can
 reference only evidence retrieved in the same turn. All model calls and query
 embeddings share T08 usage controls, and tool work charges the graph's step budget.
+
+## Simulated access fulfillment
+
+A confirmed access draft is routed to the Application Owner. Exact entitlements
+already held at confirmation return `already_held` without a new ticket. After
+approval commits, the approval graph invokes the internal executor. Start and
+completion run in separate short transactions and recheck the approval,
+requester, active application, and access rule before granting.
+
+The entitlement key covers the requester, application, and level. Concurrent
+tickets each keep their own fulfillment receipt. The second ticket can reach
+`Fulfilled` with a verified `already_held` outcome. Its timeline describes the
+outcome while the source ticket reference stays in restricted audit data.
+Unverified outcomes are assigned to IT Support in `Needs attention`.
+The bounded approval scan resumes interrupted fulfillment and marks a workflow
+consumed after its verified outcome or support handoff is checkpointed.

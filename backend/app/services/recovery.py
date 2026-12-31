@@ -10,10 +10,16 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ai.approval import ApprovalState, advance, build_approval_graph
+from app.ai.approval import (
+    ACCESS_TERMINAL,
+    ApprovalState,
+    advance,
+    build_approval_graph,
+)
 from app.ai.runtime import Busy, graph_lock, report
 from app.db.connections import Database
 from app.db.models import Approval, Revision, Ticket
+from app.services.access import attachment_valid, fulfill_access, verified_outcome
 from app.services.approvals import (
     repair_stale_route,
     resolve_eligible_approver,
@@ -67,14 +73,7 @@ def _load(
         if not ticket:
             return None
         approval = db.get(Approval, approval_id, with_for_update=True)
-        if (
-            not approval
-            or approval.ticket_id != ticket.id
-            or approval.rev != ticket.current_rev
-            or approval.invalidated_at
-            or approval.workflow_consumed_at
-            or approval.approver_id == ticket.requester_id
-        ):
+        if not attachment_valid(ticket, approval) or approval.workflow_consumed_at:
             return None
 
         if approval.decision == "rejected":
@@ -82,6 +81,23 @@ def _load(
             if ticket.status != "Rejected" or not approval.reason:
                 return None
             phase = "rejected"
+        elif approval.decision == "approved" and ticket.category == "access":
+            revision = db.get(Revision, (ticket.id, approval.rev))
+            if not revision:
+                return None
+            if ticket.status == "Fulfilled" and verified_outcome(db, ticket, revision):
+                phase = "access_fulfilled"
+            elif ticket.status == "Needs attention" and ticket.support_id:
+                phase = "access_handed_off"
+            elif ticket.status == "In progress" and ticket.fulfillment_started_at:
+                # The executor will revalidate and either verify the effect or hand off.
+                phase = "access_ready"
+            elif ticket.status == "Approved" and ticket.fulfillment_started_at is None:
+                if resolve_eligible_approver(db, ticket, revision)[0] != approval.approver_id:
+                    return _repair(db, ticket, approval, repair_id) if repair_id else None
+                phase = "access_ready"
+            else:
+                return None
         elif (
             approval.decision == "approved"
             and ticket.category == "equipment"
@@ -101,10 +117,6 @@ def _load(
                 if ticket.status != "Pending approval":
                     return None
                 phase = "pending"
-            elif ticket.category == "access":
-                if ticket.status != "Approved":
-                    return None
-                phase = "access_deferred"
             else:
                 if (
                     ticket.category != "equipment"
@@ -121,7 +133,7 @@ def _load(
             revision=approval.rev,
             phase=phase,
         )
-        if state == consume and phase in {"rejected", "handed_off"}:
+        if state == consume and phase in {"rejected", "handed_off"} | ACCESS_TERMINAL:
             approval.workflow_consumed_at = datetime.now(UTC)
         return state
 
@@ -133,15 +145,20 @@ class ApprovalRecovery:
 
     def reconcile(self, approval_id: UUID, correlation_id: UUID | None = None) -> UUID | None:
         engine = self.database.engine
+        correlation_id = correlation_id or uuid4()
         with graph_lock(self.database, f"approval/{approval_id}") as config:
-            current = _load(engine, approval_id, repair_id=correlation_id or uuid4())
+            current = _load(engine, approval_id, repair_id=correlation_id)
             if current is None or isinstance(current, UUID):
                 return current
-            graph = build_approval_graph(self.database.saver, lambda: _load(engine, approval_id))
-            advance(graph, config, current)
+            graph = build_approval_graph(
+                self.database.saver,
+                lambda: _load(engine, approval_id),
+                lambda: fulfill_access(engine, approval_id, correlation_id),
+            )
+            completed = advance(graph, config, current)
             # advance verifies the durable terminal checkpoint before consumption.
-            if current["phase"] in {"rejected", "handed_off"}:
-                _load(engine, approval_id, consume=current)
+            if completed["phase"] in {"rejected", "handed_off"} | ACCESS_TERMINAL:
+                _load(engine, approval_id, consume=completed)
             return None
 
     def handoff(self, approval_id: str | UUID, correlation_id: UUID):

@@ -492,7 +492,7 @@ def test_rejection_requires_reason_and_blocks_fulfillment(client, postgres, pass
     )
 
 
-def test_access_approval_records_decision_without_premature_fulfillment(client, postgres, passwords):
+def test_access_approval_records_decision_and_fulfills_after_commit(client, postgres, passwords):
     engine = client.app.state.database.engine
     app_id = uuid4()
     conv_id = uuid4()
@@ -551,11 +551,11 @@ def test_access_approval_records_decision_without_premature_fulfillment(client, 
     with Session(engine) as db:
         ticket = db.get(Ticket, ticket_id)
         approval = db.get(Approval, approval_id)
-        assert ticket.status == "Approved"
+        assert ticket.status == "Fulfilled"
         assert ticket.support_id is None
         assert approval.decision == "approved"
-        assert approval.workflow_consumed_at is None
-        assert db.get(AccessGrant, ticket_id) is None
+        assert approval.workflow_consumed_at is not None
+        assert db.get(AccessGrant, ticket_id).rev == 1
 
 
 def test_preapproval_denial_unauthorized_actions_and_invalid_transitions(client, postgres, passwords):

@@ -1068,6 +1068,18 @@ def test_enterprise_seed_orchestration_and_recovery_compatibility():
         initialize(settings)
         seed_enterprise(settings)
 
+        with owner_engine(settings) as engine, Session(engine) as db:
+            historical = set(db.scalars(
+                select(Approval.id).where(Approval.workflow_consumed_at.is_not(None))
+            ))
+            approved_access = dict(db.execute(
+                select(Approval.id, Ticket.id)
+                .join(Ticket, Ticket.id == Approval.ticket_id)
+                .where(Ticket.category == "access", Ticket.status == "Approved",
+                       Approval.decision == "approved", Approval.invalidated_at.is_(None))
+            ).all())
+            assert len(historical) == 34 and len(approved_access) == 2
+
         with Database(settings.runtime()) as database:
             recovery = ApprovalRecovery(database)
             # One scan processes up to 10 unconsumed current approvals (8 pending + 2 Approved access).
@@ -1093,23 +1105,24 @@ def test_enterprise_seed_orchestration_and_recovery_compatibility():
                 assert len(pending_approvals) == 8
                 assert all(a.workflow_consumed_at is None for a in pending_approvals)
 
-                # Historical completed approvals must NOT have checkpoint threads created by recovery.
-                consumed_ids = {
-                    str(a.id)
-                    for a in db.scalars(
-                        select(Approval).where(Approval.workflow_consumed_at.is_not(None))
-                    ).all()
-                }
-                assert len(consumed_ids) == 34
-
+                # T15 recovers the two approved access tickets. Historical approvals
+                # already consumed by the seed still have no checkpoint thread.
+                consumed_ids = set(db.scalars(
+                    select(Approval.id).where(Approval.workflow_consumed_at.is_not(None))
+                ))
+                assert consumed_ids == historical | set(approved_access)
                 threads = {
                     row[0]
                     for row in db.connection()
                     .exec_driver_sql("SELECT DISTINCT thread_id FROM checkpoints.checkpoints")
                     .fetchall()
                 }
-                for cid in consumed_ids:
-                    assert f"approval/{cid}" not in threads
+                for approval_id in historical:
+                    assert f"approval/{approval_id}" not in threads
+                for approval_id, ticket_id in approved_access.items():
+                    assert f"approval/{approval_id}" in threads
+                    assert db.get(Ticket, ticket_id).status == "Fulfilled"
+                    assert db.get(AccessGrant, ticket_id) is not None
                 for pending in pending_approvals:
                     assert f"approval/{pending.id}" in threads
 

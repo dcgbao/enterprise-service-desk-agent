@@ -5,7 +5,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from threading import Event
+from threading import Barrier, Event
 from uuid import UUID, uuid4
 
 import httpx2
@@ -25,8 +25,9 @@ from app.db.initialize import initialize
 from app.db.models import Approval, IntakeTurn, Ticket
 from app.db.seed import HEADSET, MANAGER, REQUESTER, SUPPORT, seed
 from app.main import create_app
+from app.services import access
 from app.services import conversations as store
-from app.services.authorization import Actor, Role
+from app.services.authorization import Actor, Conflict, Role
 from app.services.recovery import ApprovalRecovery
 
 ORIGIN = "http://127.0.0.1:3000"
@@ -628,7 +629,7 @@ def test_recovery_replaces_stale_pre_start_authority_once(postgres, approved):
                 )
 
 
-def test_access_preview_and_decision_leave_grant_for_t15(postgres):
+def test_access_preview_and_decision_fulfill_grant(postgres):
     app_id = uuid4()
     with postgres[0].connect() as db:
         db.execute(
@@ -655,14 +656,14 @@ def test_access_preview_and_decision_leave_grant_for_t15(postgres):
         aid = confirm(client, keyed(headers), cid, 2).json()["approval_id"]
         manager = keyed(login(client, postgres, "manager"))
         assert decision(client, manager, aid).status_code == 200
-        assert checkpoint(client, "approval", aid).values["phase"] == "access_deferred"
+        assert checkpoint(client, "approval", aid).values["phase"] == "access_fulfilled"
         with postgres[0].connect() as db:
             assert db.execute(
                 "SELECT count(*) FROM access_grants WHERE app_id=%s", (app_id,)
-            ).fetchone() == (0,)
+            ).fetchone() == (1,)
             assert db.execute(
-                "SELECT workflow_consumed_at FROM approvals WHERE id=%s", (aid,)
-            ).fetchone() == (None,)
+                "SELECT workflow_consumed_at IS NOT NULL FROM approvals WHERE id=%s", (aid,)
+            ).fetchone() == (True,)
 
 
 def test_invalid_edit_and_supported_priority_across_turns(postgres):
@@ -1298,3 +1299,284 @@ def test_access_level_clarification_groups_permitted_choices(postgres):
         assert reply["messages"][-1]["text"] == (
             "Which permitted access level do you need? Available information for your request includes Review Portal (edit, read-only)."
         )
+
+
+def access_app(postgres, name, owner=MANAGER):
+    app_id = uuid4()
+    with postgres[0].connect() as db:
+        db.execute(
+            "INSERT INTO applications (id,name,active,owner_id) VALUES (%s,%s,true,%s)",
+            (app_id, name, owner),
+        )
+        db.execute(
+            "INSERT INTO access_rules (app_id,level,department) VALUES (%s,'read_only','Operations')",
+            (app_id,),
+        )
+    return app_id
+
+
+def access_proposal(name, level):
+    return chat(
+        intake(
+            intent="application_access",
+            application_name=name,
+            level=level,
+            justification="client calls",
+        )
+    )
+
+
+def submit_access(client, headers, name):
+    cid = create(client, headers)
+    ready = send(client, headers, cid, message(f"{name} read-only access for client calls"))
+    assert ready["phase"] == "ready_to_submit"
+    response = confirm(client, keyed(headers), cid)
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_ac04_disallowed_level_owner_approval_and_already_held_submission(postgres):
+    with postgres[0].connect() as db:
+        db.execute("INSERT INTO user_roles VALUES (%s,'approver')", (SUPPORT,))
+    try:
+        name = "Contract Reports"
+        app_id = access_app(postgres, name, owner=SUPPORT)
+        with browser(
+            access_proposal(name, "edit"),
+            access_proposal(name, "read_only"),
+            access_proposal(name, "read_only"),
+        ) as (client, _):
+            headers = login(client, postgres)
+            cid = create(client, headers)
+            blocked = send(client, headers, cid, message(f"{name} edit access for client calls"))
+            assert blocked["missing_fields"] == ["level"]
+            assert confirm(client, keyed(headers), cid).status_code == 409
+            accepted = send(client, headers, cid, message("Read-only please", 1))
+            assert accepted["phase"] == "ready_to_submit"
+            response = confirm(client, keyed(headers), cid, 2)
+            assert response.status_code == 201
+            ticket = response.json()
+            tid, aid = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+            assert (
+                decision(client, keyed(login(client, postgres, "manager")), aid).status_code == 404
+            )
+            with pytest.raises(Conflict):
+                access.fulfill_access(client.app.state.database.engine, aid, uuid4())
+            approver = keyed(login(client, postgres, "support"))
+            decision_response = decision(client, approver, aid)
+            assert decision_response.status_code == 200
+            assert decision(client, approver, aid).json() == decision_response.json()
+            engine = client.app.state.database.engine
+            first = access.fulfill_access(engine, aid, uuid4())
+            assert first == access.fulfill_access(engine, aid, uuid4())
+            assert first["result_code"] == "fulfilled"
+            headers = login(client, postgres)
+            detail = client.get(f"/api/tickets/{tid}").json()
+            assert detail["status"] == "Fulfilled"
+            assert detail["ticket_version"] == 4
+            assert {"approved", "started", "fulfilled"} <= {
+                event["action"] for event in detail["timeline"]
+            }
+            repeated = create(client, headers)
+            send(client, headers, repeated, message(f"{name} read-only access for client calls"))
+            key = keyed(headers)
+            duplicate = confirm(client, key, repeated)
+            assert (
+                duplicate.status_code == 200 and duplicate.json()["result_code"] == "already_held"
+            )
+            assert duplicate.json()["ticket_id"] is None
+            assert confirm(client, key, repeated).json() == duplicate.json()
+            with postgres[0].connect() as db:
+                assert db.execute(
+                    "SELECT ticket_id,rev,requester_id,level FROM access_grants WHERE app_id=%s",
+                    (app_id,),
+                ).fetchall() == [(tid, 1, REQUESTER, "read_only")]
+                assert db.execute(
+                    "SELECT count(*) FROM tickets WHERE conversation_id=%s", (repeated,)
+                ).fetchone() == (0,)
+    finally:
+        with postgres[0].connect() as db:
+            db.execute("DELETE FROM user_roles WHERE user_id=%s AND role='approver'", (SUPPORT,))
+
+
+def test_competing_access_approvals_verify_one_grant_and_distinct_receipts_after_restart(
+    postgres, monkeypatch
+):
+    name = "Shared Forecast"
+    app_id = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only"), access_proposal(name, "read_only")) as (
+        client,
+        _,
+    ):
+        headers = login(client, postgres)
+        tickets = [submit_access(client, headers, name) for _ in range(2)]
+        manager = login(client, postgres, "manager")
+        with monkeypatch.context() as patch:
+            patch.setattr(client.app.state.recovery, "handoff", lambda *_: None)
+            for ticket in tickets:
+                assert decision(client, keyed(manager), ticket["approval_id"]).status_code == 200
+
+    # Force the two approved tickets to reach the entitlement insert concurrently.
+    barrier = Barrier(2)
+    simulate = access.simulate_grant
+
+    def compete(*args):
+        barrier.wait(timeout=3)
+        return simulate(*args)
+
+    aids = [UUID(ticket["approval_id"]) for ticket in tickets]
+    tids = [UUID(ticket["ticket_id"]) for ticket in tickets]
+    with monkeypatch.context() as patch, Database(postgres[0].runtime()) as database:
+        patch.setattr(access, "simulate_grant", compete)
+        recovery = ApprovalRecovery(database)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(recovery.reconcile, aid) for aid in aids]
+            for task in tasks:
+                assert task.result(timeout=12) is None
+    with Database(postgres[0].runtime()) as database:
+        recovery = ApprovalRecovery(database)
+        for aid in aids:
+            recovery.reconcile(aid)
+        outcomes = [access.fulfill_access(database.engine, aid, uuid4()) for aid in aids]
+        assert {row["result_code"] for row in outcomes} == {"fulfilled", "already_held"}
+    winner = UUID(next(row["ticket_id"] for row in outcomes if row["result_code"] == "fulfilled"))
+    loser = next(tid for tid in tids if tid != winner)
+    with postgres[0].connect() as db:
+        assert db.execute(
+            "SELECT ticket_id FROM access_grants WHERE app_id=%s", (app_id,)
+        ).fetchall() == [(winner,)]
+        receipts = db.execute(
+            "SELECT resource_id,idempotency_key FROM command_receipts "
+            "WHERE operation='access.complete' AND resource_id=ANY(%s)",
+            (tids,),
+        ).fetchall()
+        assert {row[0] for row in receipts} == set(tids) and len({row[1] for row in receipts}) == 2
+        assert db.execute(
+            "SELECT audit_details->>'source_ticket_id' FROM ticket_events WHERE ticket_id=%s AND action='fulfilled'",
+            (loser,),
+        ).fetchone() == (str(winner),)
+        assert db.execute(
+            "SELECT count(*) FROM approvals WHERE id=ANY(%s) AND workflow_consumed_at IS NOT NULL",
+            (aids,),
+        ).fetchone() == (2,)
+    with browser() as (client, _):
+        login(client, postgres)
+        detail = client.get(f"/api/tickets/{loser}")
+        assert detail.json()["status"] == "Fulfilled" and str(winner) not in detail.text
+
+
+@pytest.mark.parametrize(
+    "interruption", ["after_start", "after_commit", "unconfirmed", "revoked_after_start"]
+)
+def test_access_approval_recovers_or_hands_off_after_interruption(
+    postgres, monkeypatch, interruption
+):
+    name = f"Access fixture {interruption}"
+    app_id = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only")) as (client, _):
+        ticket = submit_access(client, login(client, postgres), name)
+        tid, aid = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+        manager = keyed(login(client, postgres, "manager"))
+        complete = access._complete
+
+        def interrupt(*args):
+            if interruption == "revoked_after_start":
+                with postgres[0].connect() as db:
+                    db.execute("DELETE FROM access_rules WHERE app_id=%s", (app_id,))
+                return complete(*args)
+            if interruption == "after_commit":
+                complete(*args)
+            raise RuntimeError("Injected loss of workflow progress")
+
+        with monkeypatch.context() as patch:
+            if interruption == "unconfirmed":
+                patch.setattr(access, "simulate_grant", lambda *_: None)
+            else:
+                patch.setattr(access, "_complete", interrupt)
+            response = decision(client, manager, aid)
+            assert response.status_code == 200
+        with postgres[0].connect() as db:
+            started_at, status = db.execute(
+                "SELECT fulfillment_started_at,status FROM tickets WHERE id=%s", (tid,)
+            ).fetchone()
+            assert started_at
+            assert (
+                status
+                == {
+                    "after_start": "In progress",
+                    "after_commit": "Fulfilled",
+                    "unconfirmed": "Needs attention",
+                    "revoked_after_start": "Needs attention",
+                }[interruption]
+            )
+    success = interruption in {"after_start", "after_commit"}
+    with Database(postgres[0].runtime()) as database:
+        recovery = ApprovalRecovery(database)
+        recovery.reconcile(aid)
+        recovery.reconcile(aid)
+    with postgres[0].connect() as db:
+        assert db.execute(
+            "SELECT status,fulfillment_started_at,support_id FROM tickets WHERE id=%s", (tid,)
+        ).fetchone() == (
+            "Fulfilled" if success else "Needs attention",
+            started_at,
+            None if success else SUPPORT,
+        )
+        assert db.execute(
+            "SELECT count(*) FROM access_grants WHERE app_id=%s", (app_id,)
+        ).fetchone() == (int(success),)
+        assert db.execute(
+            "SELECT workflow_consumed_at IS NOT NULL FROM approvals WHERE id=%s", (aid,)
+        ).fetchone() == (True,)
+        assert db.execute(
+            "SELECT count(*) FROM ticket_events WHERE ticket_id=%s AND action='started'", (tid,)
+        ).fetchone() == (1,)
+
+
+def test_stale_access_owner_requires_new_approval_before_start(postgres, monkeypatch):
+    name = "Owner Transfer Fixture"
+    app_id = access_app(postgres, name)
+    with browser(access_proposal(name, "read_only")) as (client, _):
+        ticket = submit_access(client, login(client, postgres), name)
+        tid, old = UUID(ticket["ticket_id"]), UUID(ticket["approval_id"])
+        manager = keyed(login(client, postgres, "manager"))
+        with monkeypatch.context() as patch:
+            patch.setattr(client.app.state.recovery, "handoff", lambda *_: None)
+            assert decision(client, manager, old).status_code == 200
+        with postgres[0].connect() as db:
+            db.execute("INSERT INTO user_roles VALUES (%s,'approver')", (SUPPORT,))
+            db.execute("UPDATE applications SET owner_id=%s WHERE id=%s", (SUPPORT, app_id))
+        try:
+            engine = client.app.state.database.engine
+            with pytest.raises(Conflict):
+                access.fulfill_access(engine, old, uuid4())
+            client.app.state.recovery.handoff(old, uuid4())
+            with postgres[0].connect() as db:
+                (replacement,) = db.execute(
+                    "SELECT id FROM approvals WHERE ticket_id=%s AND invalidated_at IS NULL AND approver_id=%s",
+                    (tid, SUPPORT),
+                ).fetchone()
+                assert replacement != old
+                assert db.execute(
+                    "SELECT status,fulfillment_started_at FROM tickets WHERE id=%s",
+                    (tid,),
+                ).fetchone() == ("Pending approval", None)
+                assert db.execute(
+                    "SELECT count(*) FROM access_grants WHERE app_id=%s", (app_id,)
+                ).fetchone() == (0,)
+            assert checkpoint(client, "approval", replacement).interrupts
+            with pytest.raises(Conflict):
+                access.fulfill_access(engine, old, uuid4())
+            approver = keyed(login(client, postgres, "support"))
+            response = client.post(
+                f"/api/approvals/{replacement}/decision",
+                headers=approver,
+                json={"decision": "approve", "revision": 1, "ticket_version": 3},
+            )
+            assert response.status_code == 200
+            assert checkpoint(client, "approval", replacement).values["phase"] == "access_fulfilled"
+        finally:
+            with postgres[0].connect() as db:
+                db.execute(
+                    "DELETE FROM user_roles WHERE user_id=%s AND role='approver'", (SUPPORT,)
+                )
