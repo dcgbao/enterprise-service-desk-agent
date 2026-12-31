@@ -17,7 +17,7 @@ Parameters:
   ListenerMode:
     Type: String
     Default: HealthOnly
-    AllowedValues: [HealthOnly, HTTPS]
+    AllowedValues: [HealthOnly, HTTPS, DemoHttp]
   CertificateArn:
     Type: String
     Default: ''
@@ -44,6 +44,7 @@ Rules:
 Conditions:
   UseHttps: !Equals [!Ref ListenerMode, HTTPS]
   HealthOnly: !Equals [!Ref ListenerMode, HealthOnly]
+  DemoHttp: !Equals [!Ref ListenerMode, DemoHttp]
   DatabaseProtected: !Equals [!Ref ProtectDatabase, 'true']
 
 Resources:
@@ -267,10 +268,27 @@ Resources:
               Port: '443'
               Host: !Ref PublicHostname
               StatusCode: HTTP_301
-          - Type: fixed-response
-            FixedResponseConfig:
-              StatusCode: '403'
-              ContentType: text/plain
+          - !If
+            - DemoHttp
+            - Type: forward
+              TargetGroupArn: !Ref WebTargetGroup
+            - Type: fixed-response
+              FixedResponseConfig:
+                StatusCode: '403'
+                ContentType: text/plain
+  HttpDemoApiRoutes:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: DemoHttp
+    Properties:
+      ListenerArn: !Ref HttpListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: [/api, '/api/*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ApiTargetGroup
   HttpWebHealth:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Condition: HealthOnly
@@ -381,6 +399,8 @@ Resources:
 Outputs:
   AlbDnsName:
     Value: !GetAtt LoadBalancer.DNSName
+    Export:
+      Name: !Sub '${AWS::StackName}-AlbDnsName'
   AlbHostedZoneId:
     Value: !GetAtt LoadBalancer.CanonicalHostedZoneID
   Cluster:

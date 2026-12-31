@@ -17,7 +17,7 @@ The pinned chat snapshot is `gpt-5.4-mini-2026-03-17` with reasoning effort set 
 
 All adapter methods share the turn limits. Do not wrap them in automatic retries. Worker admission precedes reservation. Each reservation and attempt counter commits before dispatch. If sending never started, settlement releases the money at zero cost. Already committed attempt counters remain conservative. Once the HTTP request starts, unknown usage, a lost response or an interrupted settlement leaves the reservation in place for the UTC day. On timeout the adapter prevents a late send, closes the active HTTP client and holds the slot until worker exit. A late response cannot resume processing. Use only `result.attempts` for model telemetry. A missing cost means unavailable. `retries` counts retries of this call and `turn_retries` tracks the persisted total across the turn. A query embedding has prompt version `inapplicable`.
 
-`grounded_answer` accepts previously authorized passages and checks chunk IDs and normalized quotes. Retrieval, audience enforcement and citation resolution belong to later tasks. `embed_query` returns one checked vector. `probe_binding` validates a fixed native call and has no handler.
+`grounded_answer` accepts previously authorized passages and checks chunk IDs and normalized quotes. The retrieval service enforces the employee audience and active account checks. Authenticated citation lookups preserve access to historical versions. A valid quote establishes that the cited text exists, while semantic support for the whole recommendation requires separate review. `embed_query` returns one checked vector. `probe_binding` validates a fixed native call and has no handler.
 
 ## Verification
 

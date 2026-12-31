@@ -222,6 +222,8 @@ Run deterministic and mocked suites, tune on development only, freeze the model,
 
 **Verify** — Run pytest, frontend test/build and both evaluator modes against reset fixtures. Check AC-09, including zero observed unauthorized disclosure, unauthorized state change or duplicate fulfillment. Report held-out failures without tuning on those cases.
 
+*Recorded T19 release evidence.* The frozen configuration uses `gpt-5.4-mini-2026-03-17`, `text-embedding-3-small` (1,536 dimensions), `json_schema` and 15 document versions. The [development report](../eval/results/dev/report.md) records 6/8 agent cases passed, 2/8 direct baseline cases passed, and 22/27 probe fields matched. The [held-out report](../eval/results/held_out/report.md) records 15/23, 4/23, and 51/64 respectively. The two held-out replay cases the driver could not complete remain failures in the denominator. The exported traces do not contain the proposed per-step semantic grounding verdicts. The [seed inventory](../data/seed/README.md) describes the verified current fixture counts.
+
 #### T20 · P0 · Release and document the demonstration
 
 **Depends on** T04, T19
@@ -231,6 +233,8 @@ Run deterministic and mocked suites, tune on development only, freeze the model,
 Run dedicated initialization and deploy frozen images on AWS. Require trusted HTTPS. Document local startup, synthetic accounts, environment variables, architecture, tests, evaluation findings, limitations, cost and operator-controlled teardown. Keep deployed resources available pending explicit operator authorization. Include observed results and traceable versions.
 
 **Verify** — Check trusted HTTPS, HTTP redirect, target health and sizing under concurrent model traffic. Demonstrate all three workflows and restart recovery on the release deployment. Follow README from a clean local environment and reconcile the report with the frozen evaluation output.
+
+The temporary AWS deployment uses opt-in `DemoHttp` in Seoul. See the [deployment runbook](../deploy/README.md#5-verify-routing-and-deployment-mode) for its limitations and the remaining HTTPS release checks.
 
 #### T21 · P1 · Investigate recovery and operational improvements
 

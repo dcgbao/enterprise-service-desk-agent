@@ -25,9 +25,41 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(arn:[^:]+:secretsmanager:[^:]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+  DemoPasswordSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(arn:[^:]+:secretsmanager:[^:]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)?'
+  BrowserOrigin:
+    Type: String
+    Default: ''
+    Description: Explicit HTTPS browser origin for production/HTTPS deployments.
+  EnableDemoHttp:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Explicit opt-in for temporary domain-free ALB HTTP demo origin.
+  ChatInputRate:
+    Type: String
+    Default: ''
+  ChatOutputRate:
+    Type: String
+    Default: ''
+  EmbeddingInputRate:
+    Type: String
+    Default: ''
+  DailyModelBudget:
+    Type: String
+    Default: ''
 
 Conditions:
   HasOpenAiSecret: !Not [!Equals [!Ref OpenAiSecretArn, '']]
+  HasDemoPasswordSecret: !Not [!Equals [!Ref DemoPasswordSecretArn, '']]
+  HasBrowserOrigin: !Not [!Equals [!Ref BrowserOrigin, '']]
+  UseDemoHttp: !Equals [!Ref EnableDemoHttp, 'true']
+  HasChatInputRate: !Not [!Equals [!Ref ChatInputRate, '']]
+  HasChatOutputRate: !Not [!Equals [!Ref ChatOutputRate, '']]
+  HasEmbeddingInputRate: !Not [!Equals [!Ref EmbeddingInputRate, '']]
+  HasDailyModelBudget: !Not [!Equals [!Ref DailyModelBudget, '']]
 
 Resources:
   WebLogs:
@@ -146,6 +178,8 @@ Resources:
                 Resource:
                   - Fn::ImportValue: !Sub '${PlatformStack}-InitDatabaseSecretArn'
                   - Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+                  - !If [HasOpenAiSecret, !Ref OpenAiSecretArn, !Ref 'AWS::NoValue']
+                  - !If [HasDemoPasswordSecret, !Ref DemoPasswordSecretArn, !Ref 'AWS::NoValue']
 
   WebTask:
     Type: AWS::ECS::TaskDefinition
@@ -167,6 +201,10 @@ Resources:
               - !Ref WebDigest
           PortMappings:
             - ContainerPort: 3000
+          Environment:
+            # Bind both the task interface and the loopback container health probe.
+            - Name: HOSTNAME
+              Value: 0.0.0.0
           HealthCheck:
             Command:
               - CMD
@@ -207,6 +245,43 @@ Resources:
             - Name: RDS_ENDPOINT
               Value:
                 Fn::ImportValue: !Sub '${PlatformStack}-DatabaseEndpoint'
+            - !If
+              - UseDemoHttp
+              - Name: ALLOW_DEMO_HTTP_ORIGIN
+                Value: 'true'
+              - !Ref AWS::NoValue
+            - !If
+              - HasBrowserOrigin
+              - Name: BROWSER_ORIGIN
+                Value: !Ref BrowserOrigin
+              - !If
+                - UseDemoHttp
+                - Name: BROWSER_ORIGIN
+                  Value: !Join
+                    - ''
+                    - - 'http://'
+                      - Fn::ImportValue: !Sub '${PlatformStack}-AlbDnsName'
+                - !Ref AWS::NoValue
+            - !If
+              - HasChatInputRate
+              - Name: CHAT_INPUT_RATE
+                Value: !Ref ChatInputRate
+              - !Ref AWS::NoValue
+            - !If
+              - HasChatOutputRate
+              - Name: CHAT_OUTPUT_RATE
+                Value: !Ref ChatOutputRate
+              - !Ref AWS::NoValue
+            - !If
+              - HasEmbeddingInputRate
+              - Name: EMBEDDING_INPUT_RATE
+                Value: !Ref EmbeddingInputRate
+              - !Ref AWS::NoValue
+            - !If
+              - HasDailyModelBudget
+              - Name: DAILY_MODEL_BUDGET
+                Value: !Ref DailyModelBudget
+              - !Ref AWS::NoValue
           Secrets:
             - Name: DATABASE_URL
               ValueFrom:
@@ -265,6 +340,16 @@ Resources:
               Value: /etc/ssl/certs/aws-rds.pem
             - Name: PGGSSENCMODE
               Value: disable
+            - !If
+              - HasEmbeddingInputRate
+              - Name: EMBEDDING_INPUT_RATE
+                Value: !Ref EmbeddingInputRate
+              - !Ref AWS::NoValue
+            - !If
+              - HasDailyModelBudget
+              - Name: DAILY_MODEL_BUDGET
+                Value: !Ref DailyModelBudget
+              - !Ref AWS::NoValue
           Secrets:
             - Name: PGUSER
               ValueFrom: !Join
@@ -279,6 +364,16 @@ Resources:
             - Name: RUNTIME_DATABASE_URL
               ValueFrom:
                 Fn::ImportValue: !Sub '${PlatformStack}-RuntimeDatabaseSecretArn'
+            - !If
+              - HasOpenAiSecret
+              - Name: OPENAI_API_KEY
+                ValueFrom: !Ref OpenAiSecretArn
+              - !Ref AWS::NoValue
+            - !If
+              - HasDemoPasswordSecret
+              - Name: DEMO_PASSWORD
+                ValueFrom: !Ref DemoPasswordSecretArn
+              - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs
             Options:

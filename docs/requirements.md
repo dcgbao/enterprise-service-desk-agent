@@ -22,7 +22,7 @@ The service desk must help employees resolve software issues, submit complete re
 - Help employees resolve common software issues using cited internal guidance.
 - Route equipment and application access requests to the appropriate Approver and show employees the outcome.
 - Demonstrate structured outputs from a large language model (LLM), tool calling, agentic retrieval-augmented generation (RAG), LangGraph orchestration, human review, resource-level authorization, failure recovery, evaluation, and cloud deployment.
-- Keep the MVP small enough to run, test, and demonstrate as a personal portfolio project.
+- Keep the MVP small enough to run, test, and demonstrate with isolated synthetic fixtures.
 
 ## 2. Scope and constraints
 

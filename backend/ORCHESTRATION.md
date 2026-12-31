@@ -1,4 +1,4 @@
-# T09 conversation API
+# Conversation and ticket orchestration
 
 Use the authenticated session, exact browser Origin and CSRF header described in
 [AUTHENTICATION.md](AUTHENTICATION.md). Render messages as untrusted plain text.
@@ -32,8 +32,9 @@ The server derives identity, thread keys and resume commands.
    so refresh the conversation before offering actions after a reconnect.
 5. On explicit confirmation of a ready preview, send `POST /api/tickets` with a
    fresh `Idempotency-Key`, `conversation_id`, displayed `draft_version`, `confirmed`
-   set to true and `intent` set to `submit`. Retry that command with its original
-   key. Use the T07 decision and manual support APIs for the subsequent actions.
+   set to true. Use `intent: "submit"` for equipment or access and
+   `intent: "escalate"` for software. Retry that command with its original key.
+   Use the decision and support APIs for subsequent human actions.
 
 ## Recovery and boundaries
 
@@ -48,9 +49,10 @@ each 15-second interval, continuing in UUID order. It can reconstruct waits and
 reconcile committed decisions without the original HTTP session. Equipment
 approval ends at support handoff. T07 revalidates authority before fulfillment.
 
-Software intake saves details. Guidance, citations, resolution feedback and
-escalation remain for T14. A feedback command has no eligible wait yet and
-returns 409. Application access uses the internal approval fulfillment path below.
+Software intake can return cited steps and offer `resolution_feedback`.
+Successful feedback closes the chat without a ticket. Failed feedback or
+insufficient evidence can lead to a draft for explicit escalation.
+Application access uses the internal approval fulfillment path below.
 
 ## Ticket reads for T10
 
@@ -72,9 +74,10 @@ access. Historical turn responses keep their original snapshot.
   and `allowed_actions`. Detail adds request fields and `allocated_asset_tags` for
   the current revision. The timeline is ordered chronologically and includes
   `occurred_at`, `revision`, `action`, `from_status`, `to_status` and `public_note`.
-- Support actions currently offered are `start` for approved equipment and
-  `complete` for equipment in progress. These are state-based hints. The support
-  endpoint rechecks the version, approval and assignment before acting.
+- Equipment offers `start` and `complete` at the applicable states. Software
+  offers `start`, `record_work` and `resolve` for assigned work. These are
+  state-based hints. The support endpoint rechecks version and assignment,
+  and checks approval for equipment fulfillment.
   The approval projection offers `approve` and `reject` while actionable.
   Eligible requester tickets offer `revise`. Assigned support work in
   `Needs attention` offers the recovery actions below.
@@ -90,10 +93,10 @@ The server chooses the allowlist from the validated category and current route.
 | Software evidence | `search_policy` |
 | Preview planning | `find_related_tickets`, `draft_action_plan` |
 
-Lookup and planning calls are optional. An eligible software report uses one
-native search selection. The intake records permitted evidence IDs without
-displaying troubleshooting steps. T14 can extend the software path with
-grounded answers, evidence sufficiency checks and one distinct refinement.
+Lookup and planning calls are optional. An eligible software report can
+search once and make one distinct refinement. The grounding node checks
+returned steps against the passages retrieved in that turn. If evidence
+remains insufficient, the graph can offer escalation.
 Evidence follows the normalized software product, symptoms, and environment.
 Closing or changing the problem drops current references while preserving older draft
 versions. Intent-disambiguation and no-op edit questions skip tool selection.

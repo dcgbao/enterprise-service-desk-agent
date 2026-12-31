@@ -20,6 +20,8 @@ Read the [business overview](business-overview.md) first for the actors, workflo
 
 The MVP uses a modular monolith. A single Python application exposes FastAPI routes and contains the business services and LangGraph workflows. Next.js presents three workspaces on one browser origin (scheme, host and port). The demonstration uses synthetic identities, documents, tickets and inventory, with simulated equipment allocations and application access grants.
 
+The model harness is the code around model calls. It selects tools for the current step, validates arguments and structured output, tracks time and spend, and decides when to ask, stop, or escalate. For a software issue with insufficient evidence, the intake graph can refine the search once and then offer a human handoff. The model cannot create the ticket through a tool.
+
 | Business action | Component and boundary |
 | --- | --- |
 | Requester describes a need | The Next.js chat calls FastAPI. The intake graph coordinates model calls and permitted tools. The backend persists the draft and displayed response. |
@@ -578,6 +580,8 @@ RDS uses a private DB subnet group across two AZs, no public address and no inte
 For early smoke tests without a certificate, allow HTTP GET only on exact /health, /api/health/live and /api/health/ready paths. Use a fixed 403 for every other request and disable application routes in this test mode. Send no credentials.
 
 For final deployment use trusted HTTPS on 443 and redirect port 80 to HTTPS only. Match /api and /api/* to the API target group with the prefix preserved. Send all other paths to Next.js. Browser calls stay same-origin.
+
+The temporary Seoul demo uses the opt-in `DemoHttp` mode with the same routing on port 80. This mode exposes synthetic workflows over unencrypted HTTP and uses a session cookie without the `Secure` flag. The HTTPS release requirement remains open. See the [deployment runbook](../deploy/README.md#5-verify-routing-and-deployment-mode).
 
 Each service has its own IP target group for Fargate awsvpc networking. ALB probes /api/health/ready and a lightweight Next.js /health handler independent of rendering and authentication. ECS container probes hit loopback /api/health/live and /health. Start with 30 s intervals, 5 s timeout, two failed probes and a 60 s startup grace period. [ECS Application Load Balancer configuration](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/alb.html)
 

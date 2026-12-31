@@ -1,6 +1,6 @@
 # Synthetic Knowledge-Base Corpus
 
-This directory contains curated, versioned Markdown documents prepared for T12 ingestion and retrieval. No chunking, embedding generation, or vector storage occurs in T11.
+This directory contains curated, versioned Markdown documents used by software troubleshooting. Seeding business records leaves the corpus untouched. The separate ingestion command chunks and embeds the documents.
 
 ## Document Format
 
@@ -46,7 +46,7 @@ docker compose --profile tools run --rm --build \
   init python -m app.retrieval.ingest --knowledge-dir /app/data/knowledge
 ```
 
-The future ECS initialization task can use the same image. Inject the existing
+The ECS initialization task uses the same image. Inject the existing
 initializer database settings and approved model secret and pricing settings.
 Override its command with `python -m app.retrieval.ingest --knowledge-dir /app/data/knowledge`.
 The initializer role publishes knowledge. Model spend goes through the runtime
@@ -88,3 +88,5 @@ exact pgvector cosine distance. A stable reference is `(slug, version, ordinal)`
 and each passage also has a UUID. The authenticated `GET /api/kb/chunks/{chunk_id}`
 endpoint returns the exact passage and source metadata, including historical
 versions. The endpoint returns 404 for unknown or inaccessible chunks.
+The authenticated `GET /api/kb/documents/{slug}/versions/{version}` route opens the
+first passage of the requested version for seed references written as `slug#vN`.

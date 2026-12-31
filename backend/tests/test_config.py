@@ -116,3 +116,52 @@ def test_empty_graph_steps_does_not_ignore_invalid_origin(monkeypatch):
     with pytest.raises(RuntimeError, match="BROWSER_ORIGIN must be") as exc:
         create_app()
     assert "origin-sentinel" not in str(exc.value)
+
+
+def test_unset_browser_origin_is_allowed_but_empty_is_rejected(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://desk_runtime:fixture@db/desk")
+    monkeypatch.delenv("BROWSER_ORIGIN", raising=False)
+    assert create_app().state.settings.browser_origin is None
+
+    monkeypatch.setenv("BROWSER_ORIGIN", "")
+    with pytest.raises(RuntimeError, match="BROWSER_ORIGIN must be"):
+        create_app()
+
+
+def test_demo_http_origin_requires_explicit_opt_in_and_alb_hostname(monkeypatch):
+    alb_origin = "http://desk-demo-123456.ap-northeast-2.elb.amazonaws.com"
+    rds_url = (
+        "postgresql://desk_runtime:fixture@demo.ap-northeast-2.rds.amazonaws.com:5432/desk?"
+        f"sslmode=verify-full&sslrootcert={RDS_CA_PATH}&gssencmode=disable"
+    )
+    monkeypatch.setenv("RDS_ENDPOINT", "demo.ap-northeast-2.rds.amazonaws.com")
+    monkeypatch.setenv("DATABASE_URL", rds_url)
+    monkeypatch.setenv("BROWSER_ORIGIN", alb_origin)
+
+    # Default (opt-in disabled) must reject ALB HTTP origin.
+    monkeypatch.delenv("ALLOW_DEMO_HTTP_ORIGIN", raising=False)
+    with pytest.raises(RuntimeError, match="BROWSER_ORIGIN must be"):
+        create_app()
+
+    # Explicit opt-in allows canonical port-80 AWS ALB HTTP origin (including mixed-case ALB DNS).
+    monkeypatch.setenv("ALLOW_DEMO_HTTP_ORIGIN", "true")
+    monkeypatch.setenv("BROWSER_ORIGIN", "http://desk-d-LoadB-MixedCase-123456.ap-northeast-2.elb.amazonaws.com")
+    app = create_app()
+    assert app.state.settings.browser_origin == "http://desk-d-loadb-mixedcase-123456.ap-northeast-2.elb.amazonaws.com"
+    assert app.state.settings.secure_cookie is False
+    assert app.state.settings.cookie_name == "desk_session"
+
+    # Non-ALB HTTP host and non-80 ALB HTTP port remain rejected even when opt-in is enabled.
+    for bad_origin in (
+        "http://example.com",
+        "http://desk-demo-123456.ap-northeast-2.elb.amazonaws.com:8080",
+    ):
+        monkeypatch.setenv("BROWSER_ORIGIN", bad_origin)
+        with pytest.raises(RuntimeError, match="BROWSER_ORIGIN must be"):
+            create_app()
+
+    # HTTPS origin keeps secure __Host- cookie semantics.
+    monkeypatch.setenv("BROWSER_ORIGIN", "https://desk.example.com")
+    https_app = create_app()
+    assert https_app.state.settings.secure_cookie is True
+    assert https_app.state.settings.cookie_name == "__Host-desk_session"

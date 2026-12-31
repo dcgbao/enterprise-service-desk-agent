@@ -4,7 +4,7 @@
 
 Employees need a way to resolve common software problems, request equipment or application access, and see who is responsible for the next step. IT Support needs a record of what the employee has already tried. People authorizing requests need to know exactly what they are approving.
 
-The proposed service desk combines guided chat with ticket tracking. The demonstration will use **synthetic data and simulated fulfillment**. The examples below illustrate expected behavior. The [implementation plan](implementation-plan.md) specifies the data to prepare and checks to run.
+The service desk combines guided chat with ticket tracking. The demonstration uses **synthetic data and simulated fulfillment**. The [seed inventory](../data/seed/README.md) describes the records available on a clean installation.
 
 | Employee need | What starts the work | Who completes it |
 | --- | --- | --- |

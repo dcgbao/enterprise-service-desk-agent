@@ -12,7 +12,7 @@ Use distinct generated passwords of 15–256 characters. Interactive input is hi
 
 ## Browser contract
 
-Compose sets `BROWSER_ORIGIN` to `http://127.0.0.1:3000` with the configured web port. Use that exact origin in the browser. An override must be a single canonical origin without a trailing slash. HTTP is limited to local loopback development. With no origin configured, the API exposes health routes only. A deployment needs the exact trusted HTTPS origin injected into the API environment.
+Compose sets `BROWSER_ORIGIN` to `http://127.0.0.1:3000` with the configured web port. Use that exact origin in the browser. An override must be a single canonical origin without a trailing slash. With no origin configured, the API exposes health routes only. Normal deployment requires the exact trusted HTTPS origin. The temporary AWS `DemoHttp` mode explicitly enables an HTTP ALB origin on port 80 and uses a cookie without the `Secure` flag. Use synthetic accounts only. See the [deployment runbook](../deploy/README.md#5-verify-routing-and-deployment-mode).
 
 | Request | Contract |
 | --- | --- |

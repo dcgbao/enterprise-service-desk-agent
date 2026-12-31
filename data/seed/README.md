@@ -35,11 +35,11 @@ uv run --locked --directory backend python -m app.db.validate_seed --skip-db --k
 
 ### Enterprise Dataset Summary
 
-- **14 synthetic users** (13 active, 1 inactive `inactive.user`), preserving the three T03 accounts and adding overlapping-role accounts (`eng.manager`, `fin.owner`, `it.lead`, `support.analyst`), multi-report managers, multi-application owners, and a non-approver coordinator (`mkt.coordinator`) for BR-01 negative routing checks.
-- **7 equipment catalog items** (6 active: `headset`, `laptop`, `monitor`, `docking station`, `ergonomic keyboard`, `webcam`; 1 inactive: `legacy projector`) and **40 assets** (15 allocated to fulfilled tickets, 25 available including `DEMO-HEADSET-001`; `webcam` has 0 available stock to exercise insufficient-inventory handling).
+- **14 synthetic users** (13 active, 1 inactive). There are three system roles and 19 role assignments across the users. Active accounts include 11 Requesters, 4 Approvers and 3 Support Users. These counts overlap. Direct Manager and Application Owner are relationships. The seed includes a non-approver application owner to exercise blocked routing.
+- **7 equipment catalog items** (6 active, 1 inactive) and **40 assets**. Fifteen assets have allocation records and 25 are unallocated, including one asset for the inactive legacy projector. The active webcam item has no unallocated stock.
 - **7 applications** (5 active with eligible `approver` owners, 1 active with a non-approver owner `Campaign Studio`, 1 inactive `Legacy Directory`), **25 department-based `read_only`/`edit` access rules**, and **10 unique access grants**.
 - **66 deterministic tickets** (22 software, 22 equipment, 22 application access) covering all nine lifecycle statuses, P1–P4 priorities, multi-revision invalidated approvals, timeline events, consumed historical decisions, and recoverable pending approvals.
-- **14 active versioned knowledge documents** (+ 1 superseded v1) in [data/knowledge](../knowledge/README.md) ready for T12 ingestion.
+- **15 document versions** in [data/knowledge](../knowledge/README.md), with 14 active versions and one superseded VPN version. The database seed and corpus ingestion are separate commands.
 
 ### Setting Demo Account Passwords
 

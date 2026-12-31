@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     rds_endpoint: str | None = None
     # Health-only deployments can start without exposing authentication routes.
     browser_origin: str | None = None
+    # Explicit opt-in for temporary domain-free ALB HTTP demos only.
+    allow_demo_http_origin: bool = False
     graph_steps: int = Field(default=16, ge=1, le=16)
 
     @field_validator("graph_steps", mode="before")
@@ -32,29 +34,44 @@ class Settings(BaseSettings):
     def default_graph_steps(cls, value):
         return cls.model_fields["graph_steps"].default if value == "" else value
 
-    @field_validator("browser_origin")
-    @classmethod
-    def validate_browser_origin(cls, value: str | None, info: ValidationInfo) -> str | None:
-        if value is None:
-            return None
-        url = HttpUrl(value)
+    @model_validator(mode="after")
+    def validate_browser_origin_policy(self) -> Self:
+        if self.browser_origin is None:
+            return self
+        url = HttpUrl(self.browser_origin)
+        # Canonicalize mixed-case DNS hostnames (such as AWS ALB DNS outputs) to lowercase.
+        canonical = str(url).rstrip("/")
         if (
-            str(url) != value + "/"
+            canonical != self.browser_origin.lower()
             or url.path != "/"
             or url.username is not None
             or url.password is not None
             or url.query is not None
             or url.fragment is not None
             or not url.port
-            or (
-                url.scheme == "http"
-                and (
-                    info.data.get("rds_endpoint") is not None
-                    or url.host not in {"127.0.0.1", "localhost", "[::1]"}
-                )
-            )
         ):
             raise ValueError("Expected a canonical HTTPS origin or local loopback HTTP origin")
+        if url.scheme == "http":
+            host = (url.host or "").lower()
+            is_loopback = host in {"127.0.0.1", "localhost", "[::1]"} and self.rds_endpoint is None
+            is_demo_alb = (
+                self.allow_demo_http_origin
+                and host.endswith(".elb.amazonaws.com")
+                and url.port == 80
+            )
+            if not (is_loopback or is_demo_alb):
+                raise ValueError(
+                    "Expected a canonical HTTPS origin, local loopback HTTP origin, "
+                    "or an ALB HTTP origin with ALLOW_DEMO_HTTP_ORIGIN=true"
+                )
+        self.browser_origin = canonical
+        return self
+
+    @field_validator("browser_origin")
+    @classmethod
+    def reject_empty_browser_origin(cls, value: str | None) -> str | None:
+        if value == "":
+            raise ValueError("BROWSER_ORIGIN must be omitted or set to a valid origin")
         return value
 
     @property
@@ -123,18 +140,21 @@ def load_settings() -> Settings:
     try:
         return Settings()
     except ValidationError as exc:
-        locations = {
-            error["loc"] for error in exc.errors(include_input=False, include_context=False)
-        }
+        errors = exc.errors(include_input=False, include_context=False)
+        locations = {error["loc"] for error in errors}
+        origin_error = any("origin" in error.get("msg", "").lower() for error in errors)
         hints = []
-        if () in locations or ("database_url",) in locations:
+        if ("database_url",) in locations or (() in locations and not origin_error):
             hints.append(
                 "Set DATABASE_URL to a PostgreSQL URL with one host, desk_runtime credentials "
                 "and a database. For RDS use the RDS endpoint, sslmode=verify-full, "
                 "the packaged RDS CA and gssencmode=disable."
             )
-        if ("browser_origin",) in locations:
-            hints.append("BROWSER_ORIGIN must be one HTTPS origin or local loopback HTTP origin.")
+        if ("browser_origin",) in locations or origin_error:
+            hints.append(
+                "BROWSER_ORIGIN must be one HTTPS origin, a local loopback HTTP origin, "
+                "or an AWS ALB HTTP origin when ALLOW_DEMO_HTTP_ORIGIN=true."
+            )
         if ("graph_steps",) in locations:
             hints.append("GRAPH_STEPS must be an integer from 1 to 16. The default is 16.")
         raise RuntimeError("Invalid configuration. " + " ".join(hints)) from None
