@@ -1,4 +1,4 @@
-"""Support action command endpoint for assigned equipment fulfillment."""
+"""Support action command endpoint for assigned equipment and software tickets."""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -6,12 +6,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from sqlalchemy.orm import Session
 
 from app.api.auth import current_actor
-from app.services.authorization import Actor
+from app.db.models import Ticket
+from app.services.authorization import Actor, Inaccessible, Role, active_role, support_tickets
 from app.services.fulfillment import execute_equipment_support_action
 from app.services.intake import InvalidInput
 from app.services.receipts import validate_idempotency_key
+from app.services.support import execute_software_support_action
 
 router = APIRouter(prefix="/api/tickets")
 
@@ -19,9 +22,10 @@ router = APIRouter(prefix="/api/tickets")
 class SupportActionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "complete"]
+    action: Literal["start", "complete", "record_work", "resolve"]
     revision: StrictInt = Field(ge=1)
     ticket_version: StrictInt = Field(ge=1)
+    note: str | None = None
 
 
 class SupportActionResponse(BaseModel):
@@ -29,7 +33,14 @@ class SupportActionResponse(BaseModel):
     approval_id: UUID | None = None
     revision: int
     ticket_version: int
-    result_code: Literal["in_progress", "fulfilled", "needs_attention", "reapproval_required"]
+    result_code: Literal[
+        "in_progress",
+        "fulfilled",
+        "needs_attention",
+        "reapproval_required",
+        "work_recorded",
+        "resolved",
+    ]
 
 
 def _require_idempotency_key(request: Request) -> str:
@@ -42,6 +53,20 @@ def _require_idempotency_key(request: Request) -> str:
         raise InvalidInput(str(exc)) from None
 
 
+def _assigned_category(engine, actor: Actor, ticket_id: UUID) -> str:
+    if Role.SUPPORT not in actor.roles:
+        raise Inaccessible
+    with Session(engine) as db:
+        category = db.scalar(
+            support_tickets(actor)
+            .where(active_role(actor, Role.SUPPORT), Ticket.id == ticket_id)
+            .with_only_columns(Ticket.category)
+        )
+    if category is None:
+        raise Inaccessible
+    return category
+
+
 @router.post("/{ticket_id}/support-actions", response_model=SupportActionResponse)
 def perform_support_action(
     ticket_id: UUID,
@@ -51,16 +76,63 @@ def perform_support_action(
 ) -> JSONResponse:
     idempotency_key = _require_idempotency_key(request)
     correlation_id = getattr(request.state, "correlation_id", None)
-    result = execute_equipment_support_action(
-        request.app.state.database.engine,
-        actor,
-        ticket_id=ticket_id,
-        action=body.action,
-        revision=body.revision,
-        ticket_version=body.ticket_version,
-        idempotency_key=idempotency_key,
-        correlation_id=correlation_id,
-    )
+    engine = request.app.state.database.engine
+
+    if body.action in {"record_work", "resolve"}:
+        result = execute_software_support_action(
+            engine,
+            actor,
+            ticket_id=ticket_id,
+            action=body.action,
+            revision=body.revision,
+            ticket_version=body.ticket_version,
+            note=body.note,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+    elif body.action == "complete":
+        if body.note is not None:
+            raise InvalidInput("Support note is not supported for equipment fulfillment actions")
+        result = execute_equipment_support_action(
+            engine,
+            actor,
+            ticket_id=ticket_id,
+            action=body.action,
+            revision=body.revision,
+            ticket_version=body.ticket_version,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+    else:
+        category = _assigned_category(engine, actor, ticket_id)
+        if category == "software":
+            result = execute_software_support_action(
+                engine,
+                actor,
+                ticket_id=ticket_id,
+                action=body.action,
+                revision=body.revision,
+                ticket_version=body.ticket_version,
+                note=body.note,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+            )
+        else:
+            if body.note is not None:
+                raise InvalidInput(
+                    "Support note is not supported for equipment fulfillment actions"
+                )
+            result = execute_equipment_support_action(
+                engine,
+                actor,
+                ticket_id=ticket_id,
+                action=body.action,
+                revision=body.revision,
+                ticket_version=body.ticket_version,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+            )
+
     if result.snapshot["result_code"] == "reapproval_required":
         request.app.state.recovery.handoff(result.snapshot["approval_id"], correlation_id)
     return JSONResponse(content=result.snapshot, status_code=result.http_status)

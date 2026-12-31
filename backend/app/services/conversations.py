@@ -110,7 +110,18 @@ class ConversationView(ConversationInfo):
     draft: Preview | None
     missing_fields: list[str]
     messages: list[DisplayMessage]
-    allowed_actions: list[Literal["text", "clarification", "edit", "cancel", "submit", "retry"]]
+    allowed_actions: list[
+        Literal[
+            "text",
+            "clarification",
+            "edit",
+            "cancel",
+            "submit",
+            "escalate",
+            "resolution_feedback",
+            "retry",
+        ]
+    ]
     outcome: str | None
     pending_input: TurnRequest | None = None
 
@@ -201,6 +212,8 @@ def _latest(db, cid, turn_id=None):
         query = query.where(IntakeDraft.turn_id == turn_id)
         if row.outcome == "preview":
             query = query.where(IntakeDraft.phase == DraftPhase.READY_TO_SUBMIT)
+        elif row.outcome == "escalation_offer":
+            query = query.where(IntakeDraft.phase == DraftPhase.READY_TO_ESCALATE)
     draft = db.scalar(query.order_by(IntakeDraft.version.desc()).limit(1))
     return DraftSnapshot.from_orm(draft) if draft else None
 
@@ -260,20 +273,57 @@ def read(engine, actor, cid, turn_id=None):
             saved = find_receipt(
                 db, user_principal(actor.user_id), ACCEPT, f"{cid}/{pending}"
             ).response_snapshot
-            pending_input = TurnRequest(
-                turn_id=pending,
-                action=saved["result_code"],
-                draft_version=saved["version"],
-                phase="ready_to_submit"
-                if saved["version"] != saved["draft_version"]
-                else "collecting",
-                text=None if saved["result_code"] == "cancel" else messages[-1].text,
-            )
+            code = saved["result_code"]
+            if code in {"resolution_feedback_resolved", "resolution_feedback_unresolved"}:
+                pending_input = TurnRequest(
+                    turn_id=pending,
+                    action="resolution_feedback",
+                    draft_version=saved["version"],
+                    phase=DraftPhase.COLLECTING,
+                    resolved=code == "resolution_feedback_resolved",
+                )
+            elif code == "edit_escalate":
+                pending_input = TurnRequest(
+                    turn_id=pending,
+                    action="edit",
+                    draft_version=saved["version"],
+                    phase=DraftPhase.READY_TO_ESCALATE,
+                    text=messages[-1].text,
+                )
+            elif code == "cancel_escalate":
+                pending_input = TurnRequest(
+                    turn_id=pending,
+                    action="cancel",
+                    draft_version=saved["version"],
+                    phase=DraftPhase.READY_TO_ESCALATE,
+                )
+            elif code == "cancel_submit":
+                pending_input = TurnRequest(
+                    turn_id=pending,
+                    action="cancel",
+                    draft_version=saved["version"],
+                    phase=DraftPhase.READY_TO_SUBMIT,
+                )
+            else:
+                pending_input = TurnRequest(
+                    turn_id=pending,
+                    action=code,
+                    draft_version=saved["version"],
+                    phase="ready_to_submit"
+                    if saved["version"] != saved["draft_version"]
+                    else "collecting",
+                    text=None if code == "cancel" else messages[-1].text,
+                )
             actions = ["retry"]
         elif phase == DraftPhase.COLLECTING:
-            actions = ["text", "clarification", "cancel"] if draft else ["text", "cancel"]
+            if draft and draft.validated_fields.get("_awaiting_resolution"):
+                actions = ["resolution_feedback", "text", "clarification", "cancel"]
+            else:
+                actions = ["text", "clarification", "cancel"] if draft else ["text", "cancel"]
         elif phase == DraftPhase.READY_TO_SUBMIT:
             actions = ["submit", "edit", "cancel"]
+        elif phase == DraftPhase.READY_TO_ESCALATE:
+            actions = ["escalate", "edit", "cancel"]
         # An historical turn replay keeps the original exchange. Current detail links its ticket.
         ticket_id = (
             None
@@ -312,7 +362,7 @@ class Work:
         return self.draft.version if self.draft else 0
 
 
-def _message(db, conversation, tid, position, text):
+def _message(db, conversation, tid, position, text, citations=()):
     db.add(
         Message(
             conversation_id=conversation.id,
@@ -321,7 +371,7 @@ def _message(db, conversation, tid, position, text):
             sequence=conversation.next_sequence,
             speaker="requester" if position == 0 else "agent",
             display_text=text,
-            citations=[],
+            citations=list(citations),
         )
     )
     conversation.next_sequence += 1
@@ -361,21 +411,36 @@ def admit(engine: Engine, turn: Turn, request: TurnRequest, deadline: datetime) 
                 _pending(db, cid)
                 or version != request.draft_version
                 or phase != request.phase
-                or phase not in {DraftPhase.COLLECTING, DraftPhase.READY_TO_SUBMIT}
+                or phase
+                not in {
+                    DraftPhase.COLLECTING,
+                    DraftPhase.READY_TO_SUBMIT,
+                    DraftPhase.READY_TO_ESCALATE,
+                }
             ):
                 raise Conflict
-            if request.action == "resolution_feedback":  # No guidance wait until T14.
-                raise Conflict
-            if request.action != "cancel":
-                if (phase == DraftPhase.READY_TO_SUBMIT) != (request.action == "edit"):
+            if request.action == "resolution_feedback":
+                if (
+                    phase != DraftPhase.COLLECTING
+                    or draft is None
+                    or not draft.validated_fields.get("_awaiting_resolution")
+                ):
+                    raise Conflict
+            elif request.action != "cancel":
+                ready_phase = phase in {DraftPhase.READY_TO_SUBMIT, DraftPhase.READY_TO_ESCALATE}
+                if ready_phase != (request.action == "edit"):
                     raise Conflict
                 if request.action == "clarification" and not draft:
                     raise Conflict
             row = IntakeTurn(conversation_id=cid, turn_id=tid, deadline_at=deadline)
             db.add(row)
             db.flush()
-            _message(db, conversation, tid, 0, request.text or "Cancel request")
-            if phase == DraftPhase.READY_TO_SUBMIT:
+            if request.action == "resolution_feedback":
+                requester_text = "Issue resolved" if request.resolved else "Issue not resolved"
+            else:
+                requester_text = request.text or "Cancel request"
+            _message(db, conversation, tid, 0, requester_text)
+            if phase in {DraftPhase.READY_TO_SUBMIT, DraftPhase.READY_TO_ESCALATE}:
                 # Supersede the preview before checkpoint or provider I/O.
                 draft = save_draft_in_tx(
                     db,
@@ -386,9 +451,27 @@ def admit(engine: Engine, turn: Turn, request: TurnRequest, deadline: datetime) 
                     phase=DraftPhase.COLLECTING,
                     validated_fields=draft.validated_fields,
                     missing_fields=list(draft.missing_fields),
-                    evidence_refs=[],
+                    evidence_refs=(
+                        list(draft.evidence_refs)
+                        if phase == DraftPhase.READY_TO_ESCALATE and request.action == "edit"
+                        else []
+                    ),
                 )
                 version = draft.version
+            if request.action == "resolution_feedback":
+                result_code = (
+                    "resolution_feedback_resolved"
+                    if request.resolved
+                    else "resolution_feedback_unresolved"
+                )
+            elif phase == DraftPhase.READY_TO_ESCALATE and request.action == "edit":
+                result_code = "edit_escalate"
+            elif phase == DraftPhase.READY_TO_ESCALATE and request.action == "cancel":
+                result_code = "cancel_escalate"
+            elif phase == DraftPhase.READY_TO_SUBMIT and request.action == "cancel":
+                result_code = "cancel_submit"
+            else:
+                result_code = request.action
             record_receipt(
                 db,
                 principal_key=principal,
@@ -401,7 +484,7 @@ def admit(engine: Engine, turn: Turn, request: TurnRequest, deadline: datetime) 
                     "turn_id": str(tid),
                     "draft_version": version,
                     "version": request.draft_version,
-                    "result_code": request.action,
+                    "result_code": result_code,
                 },
             )
         earlier = db.scalars(
@@ -445,7 +528,19 @@ def software_problem(fields: dict) -> tuple[str, str, str] | None:
     return (product, symptoms, environment) if product and symptoms else None
 
 
-def finish(engine, work, *, phase, fields, gaps, answer, outcome, evidence_refs, fallback=False):
+def finish(
+    engine,
+    work,
+    *,
+    phase,
+    fields,
+    gaps,
+    answer,
+    outcome,
+    evidence_refs,
+    citations=(),
+    fallback=False,
+):
     t = work.turn
     with Session(engine) as db, db.begin():
         conversation = _owned(db, t.actor, t.conversation_id, lock=True)
@@ -469,6 +564,6 @@ def finish(engine, work, *, phase, fields, gaps, answer, outcome, evidence_refs,
                 else []
             ),
         )
-        _message(db, conversation, t.turn_id, 1, answer)
+        _message(db, conversation, t.turn_id, 1, answer, citations=citations)
         row.outcome = outcome
         return draft.version

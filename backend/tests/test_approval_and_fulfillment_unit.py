@@ -116,14 +116,13 @@ def test_approval_decision_response_contract(result_code):
 
 
 def test_support_action_request_validation():
-    for action in ("start", "complete"):
+    for action in ("start", "complete", "record_work", "resolve"):
         req = SupportActionRequest(action=action, revision=1, ticket_version=2)
         assert req.action == action
         assert req.revision == 1
         assert req.ticket_version == 2
 
     for payload in (
-        {"action": "resolve", "revision": 1, "ticket_version": 2},
         {"action": "retry", "revision": 1, "ticket_version": 2},
         {"action": "unknown", "revision": 1, "ticket_version": 2},
         {"action": "start", "revision": 0, "ticket_version": 2},
@@ -142,6 +141,8 @@ def test_support_action_request_validation():
     [
         ("in_progress", str(uuid4())),
         ("fulfilled", str(uuid4())),
+        ("work_recorded", None),
+        ("resolved", None),
         ("needs_attention", str(uuid4())),
         ("needs_attention", None),
         ("reapproval_required", str(uuid4())),
@@ -160,4 +161,4 @@ def test_support_action_response_contract(result_code, approval_id):
     assert parsed.model_dump(mode="json") == snapshot
 
     with pytest.raises(ValidationError):
-        SupportActionResponse.model_validate({**snapshot, "result_code": "resolved"})
+        SupportActionResponse.model_validate({**snapshot, "result_code": "unknown"})

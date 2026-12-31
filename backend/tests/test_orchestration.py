@@ -696,9 +696,10 @@ def test_software_abstains_without_a_valid_native_search(postgres):
         headers = login(client, postgres)
         cid = create(client, headers)
         reply = send(client, headers, cid, message("VPN fails"))
-        assert reply["draft"]["symptoms"] == "fails" and reply["outcome"] == "deferred"
-        assert reply["phase"] == "collecting" and len(calls) == 1
-        assert not checkpoint(client, "intake", cid).next
+        assert reply["draft"]["symptoms"] == "fails" and reply["outcome"] == "escalation_offer"
+        assert reply["phase"] == "ready_to_escalate" and len(calls) == 1
+        assert reply["messages"][-1]["citations"] == []
+        assert checkpoint(client, "intake", cid).next == ("wait",)
 
 
 def test_unsafe_tracing_blocks_intake_and_releases_lock(postgres, monkeypatch):
@@ -984,22 +985,24 @@ def software_chunk(postgres):
 def test_native_search_persists_evidence_without_grounded_answer(postgres, software_chunk):
     chunk_id = software_chunk
     result = chat(intake(intent="software_support", product="VPN", symptom="fails"))
+    empty_grounding = chat({"steps": []})
     tool_requests = []
     with browser(
         result,
-        tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
+        empty_grounding,
+        tool_responses=[native_chat("search_policy", {"query": "VPN fails"}), chat(None)],
         tool_requests=tool_requests,
     ) as (client, calls):
         headers = login(client, postgres)
         cid = create(client, headers)
         body = message("VPN fails")
         view = send(client, headers, cid, body)
-        assert view["outcome"] == "deferred" and view["phase"] == "collecting"
+        assert view["outcome"] == "escalation_offer" and view["phase"] == "ready_to_escalate"
         assert view["messages"][-1]["citations"] == []
         assert "Private test passage" not in json.dumps(view)
         assert checkpoint(client, "intake", cid).values["evidence_ids"] == [str(chunk_id)]
         assert send(client, headers, cid, body) == view
-        assert len(tool_requests) == len(calls) == 1
+        assert len(tool_requests) == 2 and len(calls) == 2
         selected = tool_requests[0]
         assert [tool["function"]["name"] for tool in selected["tools"]] == ["search_policy"]
         assert selected["tool_choice"]["function"]["name"] == "search_policy"
@@ -1010,7 +1013,7 @@ def test_native_search_persists_evidence_without_grounded_answer(postgres, softw
             assert db.execute(
                 "SELECT provider_attempts, retries_used, graph_steps FROM intake_turns WHERE conversation_id=%s",
                 (cid,),
-            ).fetchone() == (3, 0, 5)
+            ).fetchone() == (5, 0, 7)
             assert db.execute(
                 "SELECT count(*) FROM tickets WHERE conversation_id=%s", (cid,)
             ).fetchone() == (0,)
@@ -1060,18 +1063,29 @@ def test_changed_category_fallback_drops_evidence_and_restarts_clean(
     interruption,
 ):
     tools = []
+    grounded = chat(
+        {
+            "steps": [
+                {
+                    "instruction": "Reconnect the VPN client.",
+                    "citations": [{"chunk_id": software_chunk, "span": "Private test passage"}],
+                }
+            ]
+        }
+    )
     with browser(
         chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        grounded,
         chat(COMPLETE),
         tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
         tool_requests=tools,
     ) as (client, _):
         headers = login(client, postgres)
         cid = create(client, headers)
-        assert send(client, headers, cid, message("VPN fails"))["outcome"] == "deferred"
+        assert send(client, headers, cid, message("VPN fails"))["outcome"] == "guidance"
         runtime = client.app.state.intake
         if interruption == "step_limit":
-            runtime.step_limit = 1
+            runtime.step_limit = 2
         else:
             extract = runtime.model.extract
 
@@ -1118,8 +1132,19 @@ def test_changed_category_fallback_drops_evidence_and_restarts_clean(
 def test_software_evidence_compatibility_when_no_replacement(
     postgres, software_chunk, text, extracted, compatible
 ):
+    grounded = chat(
+        {
+            "steps": [
+                {
+                    "instruction": "Reconnect the VPN client.",
+                    "citations": [{"chunk_id": software_chunk, "span": "Private test passage"}],
+                }
+            ]
+        }
+    )
     with browser(
         chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        grounded,
         chat(intake(intent="software_support", **extracted)),
         tool_responses=[
             native_chat("search_policy", {"query": "VPN fails"}),
@@ -1138,8 +1163,19 @@ def test_software_evidence_compatibility_when_no_replacement(
 
 @pytest.mark.parametrize("closing", ["cancel", "out_of_scope"])
 def test_closed_draft_drops_evidence(postgres, software_chunk, closing):
+    grounded = chat(
+        {
+            "steps": [
+                {
+                    "instruction": "Reconnect the VPN client.",
+                    "citations": [{"chunk_id": software_chunk, "span": "Private test passage"}],
+                }
+            ]
+        }
+    )
     with browser(
         chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        grounded,
         chat(intake(intent="out_of_scope")),
         tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
     ) as (client, _):
@@ -1157,8 +1193,19 @@ def test_closed_draft_drops_evidence(postgres, software_chunk, closing):
 
 def test_unresolved_intent_and_resume_do_not_reuse_stale_tool_data(postgres, software_chunk):
     tools = []
+    grounded = chat(
+        {
+            "steps": [
+                {
+                    "instruction": "Reconnect the VPN client.",
+                    "citations": [{"chunk_id": software_chunk, "span": "Private test passage"}],
+                }
+            ]
+        }
+    )
     with browser(
         chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        grounded,
         chat(intake(intent="unclear")),
         tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
         tool_requests=tools,

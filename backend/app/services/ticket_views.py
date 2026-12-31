@@ -27,6 +27,7 @@ from app.services.authorization import (
     support_tickets,
 )
 from app.services.fulfillment import EQUIPMENT_FULFILLMENT_ACTIONS
+from app.services.support import SOFTWARE_SUPPORT_ACTIONS
 
 TicketView = Literal["requester", "support"]
 
@@ -42,7 +43,7 @@ class TicketSummary(BaseModel):
     response_due_at: datetime
     disposition_due_at: datetime
     updated_at: datetime
-    allowed_actions: list[Literal["start", "complete"]]
+    allowed_actions: list[Literal["start", "complete", "record_work", "resolve"]]
 
 
 class TimelineEntry(BaseModel):
@@ -63,6 +64,8 @@ class TicketDetail(TicketSummary):
     product: str | None
     symptoms: str | None
     environment: str | None
+    attempted_steps: list[str]
+    source_ids: list[str]
     timeline: list[TimelineEntry]
     allocated_asset_tags: list[str]
 
@@ -81,11 +84,12 @@ def _query(actor: Actor, view: TicketView):
 
 
 def _summary(ticket: Ticket, revision: Revision, view: TicketView) -> TicketSummary:
-    allowed = (
-        support_actions(ticket) & EQUIPMENT_FULFILLMENT_ACTIONS
-        if view == "support" and ticket.category == "equipment"
-        else ()
-    )
+    if view == "support" and ticket.category == "equipment":
+        allowed = support_actions(ticket) & EQUIPMENT_FULFILLMENT_ACTIONS
+    elif view == "support" and ticket.category == "software":
+        allowed = support_actions(ticket) & SOFTWARE_SUPPORT_ACTIONS
+    else:
+        allowed = ()
     return TicketSummary(
         view=view,
         ticket_id=ticket.id,
@@ -158,6 +162,8 @@ def get_ticket(
             product=revision.product,
             symptoms=revision.symptoms,
             environment=revision.environment,
+            attempted_steps=list(revision.attempted_steps or ()),
+            source_ids=list(revision.source_ids or ()),
             timeline=[TimelineEntry.model_validate(event) for event in timeline],
             allocated_asset_tags=list(asset_tags),
         )

@@ -10,6 +10,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 from sqlalchemy import Engine
 
+from app.ai import software
 from app.ai.adapter import ModelAdapter
 from app.ai.contracts import REQUIRED, Intent
 from app.ai.limits import Blocked, Turn
@@ -42,6 +43,23 @@ QUESTIONS = {
     "edit": "What would you like to change?",
 }
 RETRY = "No ticket was created. Your draft is saved. Send the details again to continue."
+WAIT_OUTCOMES = frozenset({"clarify", "preview", "guidance", "escalation_offer"})
+EDITABLE_FIELDS = (
+    "category",
+    "item",
+    "item_id",
+    "quantity",
+    "justification",
+    "application_name",
+    "app_id",
+    "level",
+    "product",
+    "symptoms",
+    "environment",
+    "reported_impact",
+    "reported_urgency",
+    "priority_evidence",
+)
 
 
 class IntakeState(TypedDict):
@@ -55,6 +73,7 @@ class IntakeState(TypedDict):
     tool_note: str
     tried_queries: list[str]
     evidence_ids: list[str]
+    citations: list[str]
     steps: int
     deadline_at: str
     provider_attempts: int
@@ -86,7 +105,7 @@ def initial(work):
     evidence_ids = []
     if (
         draft
-        and draft.phase == DraftPhase.COLLECTING
+        and draft.phase in {DraftPhase.COLLECTING, DraftPhase.READY_TO_ESCALATE}
         and "intent" not in draft.missing_fields
         and work.request.action != "cancel"
         and store.software_problem(draft.validated_fields)
@@ -103,6 +122,7 @@ def initial(work):
         tool_note="",
         tried_queries=[],
         evidence_ids=evidence_ids,
+        citations=[],
         outcome="",
         **work.counters,
     )
@@ -158,12 +178,17 @@ def _merge(previous: dict, proposal: IntakeProposal, work: store.Work):
         evidence, excerpts = "", {}
     fields["_priority_quotes"] = excerpts
     fields["priority_evidence"] = evidence or None
+    fields.pop("_awaiting_resolution", None)
+    if store.software_problem(fields) != store.software_problem(previous):
+        fields.pop("_guidance_steps", None)
+        fields.pop("attempted_steps", None)
+        fields.pop("source_ids", None)
     return fields
 
 
 def _same_details(previous: dict, fields: dict) -> bool:
-    return {key: value for key, value in previous.items() if not key.startswith("_")} == {
-        key: value for key, value in fields.items() if not key.startswith("_")
+    return {key: previous.get(key) for key in EDITABLE_FIELDS} == {
+        key: fields.get(key) for key in EDITABLE_FIELDS
     }
 
 
@@ -172,7 +197,12 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
     work = ctx.work
     counters = ctx.step()
     if work.request.action == "cancel":
-        return {**counters, "outcome": "cancelled", "evidence_ids": []}
+        cleaned = dict(state["fields"])
+        cleaned.pop("_awaiting_resolution", None)
+        cleaned.pop("_guidance_steps", None)
+        return {**counters, "fields": cleaned, "outcome": "cancelled", "evidence_ids": [], "citations": []}
+    if work.request.action == "resolution_feedback":
+        return software.handle_resolution_feedback(state, work, counters)
     if work.counters["provider_attempts"]:
         # A crash after dispatch has an uncertain outcome. Do not spend again.
         return {**counters, "outcome": "interrupted"}
@@ -185,12 +215,18 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
     proposal = result.value
     intent = proposal.parsed.intent
     if intent == Intent.OUT_OF_SCOPE:
-        ctx.candidate = DraftCandidate(state["fields"], state["gaps"], [])
-        return {**counters, "outcome": "out_of_scope", "evidence_ids": []}
+        cleaned = dict(state["fields"])
+        cleaned.pop("_awaiting_resolution", None)
+        cleaned.pop("_guidance_steps", None)
+        ctx.candidate = DraftCandidate(cleaned, state["gaps"], [])
+        return {**counters, "fields": cleaned, "outcome": "out_of_scope", "evidence_ids": [], "citations": []}
     if intent == Intent.UNCLEAR:
+        cleaned = dict(state["fields"])
+        cleaned.pop("_awaiting_resolution", None)
+        cleaned.pop("_guidance_steps", None)
         gaps = ["intent", *[gap for gap in state["gaps"] if gap != "intent"]]
-        ctx.candidate = DraftCandidate(state["fields"], gaps, [])
-        return {**counters, "outcome": "clarify", "gaps": gaps, "evidence_ids": []}
+        ctx.candidate = DraftCandidate(cleaned, gaps, [])
+        return {**counters, "fields": cleaned, "outcome": "clarify", "gaps": gaps, "evidence_ids": [], "citations": []}
     fields = _merge(state["fields"], proposal, work)
     gaps = [
         key for key in REQUIRED[intent] if ("symptoms" if key == "symptom" else key) not in fields
@@ -201,11 +237,11 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
         gaps.extend(priority_gaps)
     if gaps:
         outcome = "clarify"
-    elif intent == Intent.SOFTWARE:
-        outcome = "deferred"
     elif work.request.action == "edit" and _same_details(state["fields"], fields):
         outcome = "clarify"
         gaps = ["edit"]
+    elif intent == Intent.SOFTWARE:
+        outcome = "software"
     else:
         outcome = "preview"
     # Both snapshots come from the owned draft and the validated extraction.
@@ -221,6 +257,7 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
         "fields": fields,
         "gaps": gaps,
         "evidence_ids": evidence_ids,
+        "citations": [],
         "outcome": outcome,
     }
 
@@ -228,15 +265,27 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
 def _route(state: IntakeState):
     if state["outcome"] in {"clarify", "preview"}:
         return state["outcome"]
+    if state["outcome"] in {"resolved", "escalation_offer", "guidance"}:
+        return "persist"
     return "stop"
+
+
+def _classify_route(state: IntakeState):
+    if state["outcome"] == "software":
+        return "software_support"
+    if _tool_phase(state):
+        return "select_tools"
+    return _route(state)
 
 
 def _tool_phase(state: IntakeState) -> Phase | None:
     if not state["fields"].get("category") or {"intent", "edit"}.intersection(state["gaps"]):
         return None
-    return {"clarify": "intake", "preview": "planning", "deferred": "evidence"}.get(
-        state["outcome"]
-    )
+    return {"clarify": "intake", "preview": "planning"}.get(state["outcome"])
+
+
+def _software_support(state: IntakeState, runtime: Runtime[Context]):
+    return software.resolve_software_support(state, runtime.context)
 
 
 def _select_tools(state: IntakeState, runtime: Runtime[Context]):
@@ -353,7 +402,7 @@ def _stop(state: IntakeState, runtime: Runtime[Context]):
 def _persist(state: IntakeState, runtime: Runtime[Context]):
     ctx = runtime.context
     # Charge a human wait before committing its displayed response.
-    counters = ctx.step(2 if state["outcome"] in {"clarify", "preview"} else 1)
+    counters = ctx.step(2 if state["outcome"] in WAIT_OUTCOMES else 1)
     version = store.finish(
         ctx.engine,
         ctx.work,
@@ -363,6 +412,7 @@ def _persist(state: IntakeState, runtime: Runtime[Context]):
         answer=state["question"],
         outcome=state["outcome"],
         evidence_refs=state["evidence_ids"],
+        citations=state.get("citations", []),
     )
     return {**counters, "draft_version": version}
 
@@ -384,6 +434,7 @@ def build_intake_graph(saver):
     graph = StateGraph(IntakeState, context_schema=Context)
     graph.add_node("classify", _classify)
     graph.add_node("select_tools", _select_tools)
+    graph.add_node("software_support", _software_support)
     graph.add_node("clarify", _clarify)
     graph.add_node("preview", _preview)
     graph.add_node("stop", _stop)
@@ -392,14 +443,13 @@ def build_intake_graph(saver):
     graph.add_conditional_edges(
         START, lambda s: "wait" if s["outcome"] == "restore" else "classify"
     )
-    graph.add_conditional_edges(
-        "classify", lambda s: "select_tools" if _tool_phase(s) else _route(s)
-    )
+    graph.add_conditional_edges("classify", _classify_route)
     graph.add_conditional_edges("select_tools", _route)
+    graph.add_edge("software_support", "persist")
     for node in ("clarify", "preview", "stop"):
         graph.add_edge(node, "persist")
     graph.add_conditional_edges(
-        "persist", lambda s: "wait" if s["outcome"] in {"clarify", "preview"} else END
+        "persist", lambda s: "wait" if s["outcome"] in WAIT_OUTCOMES else END
     )
     graph.add_edge("wait", "classify")
     return graph.compile(checkpointer=saver)
@@ -465,7 +515,7 @@ class Intake:
             saved = store.read(
                 ctx.engine, work.turn.actor, work.turn.conversation_id, work.turn.turn_id
             )
-            if saved.outcome not in {"clarify", "preview"}:
+            if saved.outcome not in WAIT_OUTCOMES:
                 return
             state.update(outcome="restore", question=saved.messages[-1].text)
         snapshot = self.graph.get_state(config)
