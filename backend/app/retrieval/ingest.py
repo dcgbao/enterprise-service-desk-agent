@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.adapter import IngestionBatch, ModelAdapter
 from app.ai.provider import valid_vector
+from app.ai.tokens import embedding_token_count
 from app.config import load_model_settings
 from app.db.connections import Database
 from app.db.initialize import InitSettings, owner_engine
@@ -38,29 +39,40 @@ def _existing(db: Session, docs: list[KnowledgeDocMetadata], model: str):
         )
     }
     newest = {}
-    for slug, version in rows:
+    active = {}
+    for (slug, version), row in rows.items():
         newest[slug] = max(version, newest.get(slug, 0))
+        if row.active:
+            active[slug] = version
     for doc in docs:
         previous = rows.get((doc.slug, doc.version))
         if previous and previous.content_hash != doc.content_hash:
             raise IngestionError("Same-version content conflict. Publish a new version.")
         if previous and previous.embedding_model != model:
             raise IngestionError("Existing model differs. Re-embed before switching models.")
-        if doc.active and newest.get(doc.slug, 0) > doc.version:
-            raise IngestionError("An active version would supersede a newer published version.")
+        newest[doc.slug] = max(doc.version, newest.get(doc.slug, 0))
+        if doc.active:
+            active[doc.slug] = doc.version
+        elif active.get(doc.slug) == doc.version:
+            del active[doc.slug]
+    if any(version < newest[slug] for slug, version in active.items()):
+        raise IngestionError("An active version would be older than a newer published version.")
     return rows
 
 
-def _batches(chunks: Iterable[tuple[tuple[str, int], Chunk]], limit: int) -> Iterator[list]:
+def _batches(
+    chunks: Iterable[tuple[tuple[str, int], Chunk]], model: str, limit: int
+) -> Iterator[list[tuple[tuple[str, int], Chunk]]]:
     batch, size = [], 0
     for key, chunk in chunks:
-        if chunk.tokens > limit:
+        tokens = embedding_token_count(model, chunk.text)
+        if tokens > limit:
             raise IngestionError("A chunk exceeds the configured embedding input budget.")
-        if size + chunk.tokens > limit:
+        if size + tokens > limit:
             yield batch
             batch, size = [], 0
         batch.append((key, chunk))
-        size += chunk.tokens
+        size += tokens
     if batch:
         yield batch
 
@@ -80,7 +92,7 @@ def ingest(engine: Engine, adapter: ModelAdapter, knowledge_dir: Path) -> Public
         (key, chunk) for key, parts in chunks.items() if key not in existing for chunk in parts
     )
     vectors = {}
-    for batch in _batches(pending, settings.model_input_tokens):
+    for batch in _batches(pending, model, settings.model_input_tokens):
         result = adapter.embed_documents(IngestionBatch(), tuple(chunk.text for _, chunk in batch))
         if result.outcome != "success":
             raise IngestionError(f"Embedding batch failed ({result.outcome}).")

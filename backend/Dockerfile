@@ -10,7 +10,7 @@ ENV UV_PYTHON_DOWNLOADS=never
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 
-RUN .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
+RUN .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.encoding_for_model('text-embedding-3-small')"
 
 FROM base AS runtime
 COPY --from=dependencies /app/tokenizers /app/tokenizers

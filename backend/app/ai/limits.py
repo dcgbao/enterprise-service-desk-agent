@@ -96,6 +96,7 @@ def reserve_ingestion(engine: Engine, settings: ModelSettings, *, retry: int, de
     if settings.embedding_input_rate is None:
         raise Blocked("pricing_unavailable")
     rates = Rates(settings.embedding_input_rate, Decimal(0))
+    # Batch preflight uses the embedding tokenizer against this reservation ceiling.
     amount = rates.cost(settings.model_input_tokens, 0)
     with Session(engine) as db, db.begin():
         day = _reserve_spend(db, settings, amount, deadline)

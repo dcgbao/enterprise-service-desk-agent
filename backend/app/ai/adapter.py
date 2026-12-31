@@ -10,7 +10,6 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import httpx2
-import tiktoken
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -23,6 +22,7 @@ from app.ai.contracts import (
 )
 from app.ai.limits import Blocked, Turn, reserve, reserve_ingestion, settle
 from app.ai.prompts import RequesterText
+from app.ai.tokens import embedding_token_count
 from app.ai.validation import IntakeProposal, validate_intake
 from app.config import ModelSettings
 from app.services.authorization import Inaccessible
@@ -167,21 +167,27 @@ class ModelAdapter:
         if not settings.openai_api_key or not settings.openai_api_key.get_secret_value().strip():
             return blocked("unconfigured")
         payload = text
-        if ingestion:
-            if not text or not all(valid_text(passage, 24000) for passage in text):
+        if not schema:
+            passages_to_embed = text if ingestion else (text,)
+            char_limit = 24000 if ingestion else settings.message_chars
+            if not passages_to_embed or not all(
+                valid_text(passage, char_limit) for passage in passages_to_embed
+            ):
                 return blocked("invalid_input")
             try:
-                encoding = tiktoken.get_encoding("o200k_base")
                 if (
-                    sum(len(encoding.encode_ordinary(passage)) for passage in text)
+                    sum(
+                        embedding_token_count(settings.embedding_model, passage)
+                        for passage in passages_to_embed
+                    )
                     > settings.model_input_tokens
                 ):
                     return blocked("invalid_input")
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, KeyError):
                 return blocked("unavailable")
         elif not valid_text(text, settings.message_chars):
             return blocked("invalid_input")
-        elif schema:
+        else:
             try:
                 payload, sources = prompts.prepare(
                     settings,
@@ -195,9 +201,6 @@ class ModelAdapter:
                 return blocked("invalid_input")
             except (OSError, RuntimeError):
                 return blocked("unavailable")
-        # UTF-8 bytes upper-bound embedding BPE tokens without another tokenizer or batching.
-        elif len(text.encode()) > settings.model_input_tokens:
-            return blocked("invalid_input")
 
         for retry in range(min(settings.provider_retries + 1, settings.provider_attempts)):
             if retry:

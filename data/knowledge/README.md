@@ -52,6 +52,27 @@ Override its command with `python -m app.retrieval.ingest --knowledge-dir /app/d
 The initializer role publishes knowledge. Model spend goes through the runtime
 role and the shared daily ledger. API startup performs no ingestion.
 
+## Validate offline
+
+Host validation requires the `o200k_base` vocabulary in the local tiktoken cache.
+Populate the cache once while online, then run validation with the same cache:
+
+```bash
+uv run --locked --directory backend python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
+uv run --locked --offline --directory backend python -m app.retrieval.ingest --validate-only --knowledge-dir ../data/knowledge
+```
+
+The built backend image includes the corpus and vocabularies for chunking and
+embedding limits. With the image available locally, validation can run with
+networking disabled:
+
+```bash
+docker run --rm --pull never --network none --platform linux/amd64 desk-api:local \
+  python -m app.retrieval.ingest --validate-only --knowledge-dir /app/data/knowledge
+```
+
+Replace `desk-api:local` with your local backend image tag.
+
 ## Versions and citations
 
 The active version is the newest published version for a slug. Keep older

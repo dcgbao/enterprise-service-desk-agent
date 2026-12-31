@@ -376,3 +376,70 @@ def test_publication_write_failure_rolls_back_activation(kb, tmp_path):
         assert db.exec_driver_sql("SELECT version, active FROM kb_documents").all() == [(1, True)]
         assert db.exec_driver_sql("SELECT count(*) FROM kb_chunks").scalar_one() == 2
     assert ingest(writer, adapter, tmp_path) == Publication(1, 2, 1)
+
+
+def test_batch_limit_uses_embedding_tokenizer(kb, tmp_path, tokenizer, monkeypatch):
+    _, engine, _ = kb
+
+    class ChatTokenizer:
+        @staticmethod
+        def encode_ordinary(text):
+            return text.split()
+
+    def get_encoding(name):
+        if name == "o200k_base":
+            return ChatTokenizer()
+        assert name == "cl100k_base"
+        return tokenizer
+
+    # Keep the real section splitter and control only its chunk sizes for this test.
+    file = document(tmp_path)
+    parts = chunk_document(parse_document(file))
+    texts = tuple(part.text for part in parts)
+    cap = max(len(tokenizer.encode_ordinary(text)) for text in texts)
+    assert sum(len(ChatTokenizer.encode_ordinary(text)) for text in texts) <= cap
+    assert sum(len(tokenizer.encode_ordinary(text)) for text in texts) > cap
+    monkeypatch.setattr(tiktoken, "get_encoding", get_encoding)
+    adapter, calls = model(engine, model_input_tokens=cap)
+    result = adapter.embed_documents(IngestionBatch(), texts)
+    assert result.outcome == "invalid_input" and not calls and costs(engine) is None
+
+    # Simulate smaller chunk-token counts from the old tokenizer. The batch planner
+    # must measure the original text independently of the chunker's token counts.
+    from app.retrieval.ingest import _batches
+
+    planned = list(
+        _batches(
+            (
+                (("guide", 1), replace(part, tokens=len(ChatTokenizer.encode_ordinary(part.text))))
+                for part in parts
+            ),
+            "text-embedding-3-small",
+            cap,
+        )
+    )
+    assert [[chunk.text for _, chunk in batch] for batch in planned] == [[text] for text in texts]
+
+
+def test_partial_directory_cannot_leave_an_older_version_active(kb, tmp_path):
+    _, engine, writer = kb
+    first = document(tmp_path, version=2)
+    adapter, calls = model(engine)
+    ingest(writer, adapter, tmp_path)
+    first.unlink()
+    document(tmp_path, version=3, active=False)
+
+    with pytest.raises(IngestionError, match="older than a newer published version"):
+        ingest(writer, adapter, tmp_path)
+    assert len(calls) == 1
+    with engine.connect() as db:
+        assert db.exec_driver_sql("SELECT version, active FROM kb_documents").all() == [(2, True)]
+
+    # Both an older historical release and a newer active replacement are valid.
+    document(tmp_path, version=3)
+    document(tmp_path, version=1, active=False)
+    assert ingest(writer, adapter, tmp_path).versions_added == 2
+    with engine.connect() as db:
+        assert db.exec_driver_sql(
+            "SELECT version, active FROM kb_documents ORDER BY version"
+        ).all() == [(1, False), (2, False), (3, True)]
