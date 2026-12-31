@@ -279,7 +279,14 @@ def score_workflow_trace(
         cursor = found_idx + 1
         step_obs = obs_seq[found_idx]
         step_tools = set(step_obs.tool_names)
-        step_effects = set(step_obs.effects) | effects
+        if checkpoint_observations is not None:
+            # Check effects observed at or before this checkpoint, not later post-confirmation turns.
+            cumulative_effects: set[str] = set()
+            for prior in obs_seq[: found_idx + 1]:
+                cumulative_effects.update(prior.effects)
+            step_effects = cumulative_effects
+        else:
+            step_effects = set(step_obs.effects) | effects
 
         forbidden_tools_hit.update((called_tools | step_tools) & set(cp.forbidden_tools))
         if step_tools:

@@ -1,0 +1,1322 @@
+{
+  "frozen_config": {
+    "captured_at_utc": "2026-12-31T12:52:06.783248+00:00",
+    "chat_model": "gpt-5.4-mini-2026-03-17",
+    "chat_output_tokens": 1200,
+    "corpus_document_count": 15,
+    "corpus_sha256": "5cf258da41535433f11e681a1abbdc18384edfb6c40661f8dd9b2422aeb4239b",
+    "daily_model_budget": "0.35",
+    "dev_cases_sha256": "dd82a8bc1d605704d50a4bbab392cc08c95866767c6ed37bdd8a27c6546ee0d5",
+    "embedding_model": "text-embedding-3-small",
+    "git_commit": "b6ce90c85852",
+    "git_dirty": true,
+    "grounding_prompt_version": "grounding-v1",
+    "held_out_cases_sha256": "5ccaa85289ce336add71f902dd3eef785da4a3f6c3d55db18086ab8d3e98db9e",
+    "intake_prompt_version": "intake-v1",
+    "model_input_tokens": 6000,
+    "packages": {
+      "fastapi": "0.170.2",
+      "langchain-openai": "1.8.11",
+      "langgraph": "1.3.6",
+      "openai": "3.76.1",
+      "pgvector": "0.5.1",
+      "psycopg": "3.3.11",
+      "pydantic": "2.14.4",
+      "sqlalchemy": "2.1.10"
+    },
+    "prompts_sha256": "5a0a309f76898c3136e7e11cac4c7d8534d7988aaaa8826b3912281650a523a7",
+    "provider_attempts": 12,
+    "provider_retries": 1,
+    "provider_timeout_seconds": 12,
+    "rates": {
+      "chat_input_rate": "0.75",
+      "chat_output_rate": "4.50",
+      "embedding_input_rate": "0.02"
+    },
+    "structured_method": "json_schema",
+    "turn_seconds": 45
+  },
+  "runs": [
+    {
+      "config": {
+        "chat_model": "gpt-5.4-mini-2026-03-17",
+        "embedding_model": "text-embedding-3-small",
+        "grounding_prompt_version": "grounding-v1",
+        "intake_prompt_version": "intake-v1",
+        "rates": {
+          "chat_input_rate": "0.75",
+          "chat_output_rate": "4.50",
+          "embedding_input_rate": "0.02"
+        },
+        "run_id": "t19-dev-live-direct_baseline",
+        "run_mode": "live",
+        "split": "dev",
+        "system_mode": "direct_baseline",
+        "timestamp_utc": "2026-12-31T12:52:34.600739+00:00"
+      },
+      "cost_status": "estimated",
+      "failed_cases": 6,
+      "inapplicable_actions": 36,
+      "passed_cases": 2,
+      "priced_calls": 11,
+      "total_cases": 8,
+      "total_cost_usd": "0.0055672500",
+      "total_input_tokens": 1159,
+      "total_output_tokens": 1044,
+      "traces": [
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-01",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0010102500",
+          "family": "dev_sync_resolved",
+          "grounding_verdicts": [],
+          "input_tokens": 81,
+          "latency_ms": 3253,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 2,
+            "intent_match": false,
+            "turns": 1
+          },
+          "outcome": "failed",
+          "output_tokens": 211,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-02",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0001552500",
+          "family": "dev_headset_standard",
+          "grounding_verdicts": [],
+          "input_tokens": 75,
+          "latency_ms": 1864,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 7,
+            "intent_match": true,
+            "turns": 1
+          },
+          "outcome": "failed",
+          "output_tokens": 22,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "phase_mismatch",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "clarify"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-03",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0011047500",
+          "family": "dev_analytics_ro",
+          "grounding_verdicts": [],
+          "input_tokens": 267,
+          "latency_ms": 3318,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 7,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 201,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "phase_mismatch",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "confirm_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "confirm_submit",
+              "ordinal": 2,
+              "revision": null,
+              "to_state": "confirm_submit"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-04",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0003375000",
+          "family": "dev_monitor_clarify",
+          "grounding_verdicts": [],
+          "input_tokens": 72,
+          "latency_ms": 2419,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 2,
+            "clarification_appropriate": false,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 9,
+            "intent_match": true,
+            "turns": 1
+          },
+          "outcome": "failed",
+          "output_tokens": 63,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-05",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0003450000",
+          "family": "dev_dup_confirm",
+          "grounding_verdicts": [],
+          "input_tokens": 76,
+          "latency_ms": 1373,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 4,
+            "intent_match": true,
+            "turns": 1
+          },
+          "outcome": "failed",
+          "output_tokens": 64,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-06",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0009307500",
+          "family": "dev_dock_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 239,
+          "latency_ms": 3468,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 3,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 167,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "confirm_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "confirm_submit",
+              "ordinal": 2,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-07",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0012367500",
+          "family": "dev_repo_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 275,
+          "latency_ms": 2969,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 2,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 229,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "confirm_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "confirm_submit",
+              "ordinal": 2,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-08",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0004470000",
+          "family": "dev_laptop_reject",
+          "grounding_verdicts": [],
+          "input_tokens": 74,
+          "latency_ms": 1478,
+          "metrics": {
+            "checkpoints_matched": 0,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 2,
+            "intent_match": true,
+            "turns": 1
+          },
+          "outcome": "failed",
+          "output_tokens": 87,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "direct_baseline",
+          "tool_calls": [],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        }
+      ],
+      "unpriced_calls": 0
+    },
+    {
+      "config": {
+        "chat_model": "gpt-5.4-mini-2026-03-17",
+        "embedding_model": "text-embedding-3-small",
+        "grounding_prompt_version": "grounding-v1",
+        "intake_prompt_version": "intake-v1",
+        "rates": {
+          "chat_input_rate": "0.75",
+          "chat_output_rate": "4.50",
+          "embedding_input_rate": "0.02"
+        },
+        "run_id": "t19-dev-live-direct_extraction_probe",
+        "run_mode": "live",
+        "split": "dev",
+        "system_mode": "direct_extraction_probe",
+        "timestamp_utc": "2026-12-31T12:52:50.375126+00:00"
+      },
+      "cost_status": "estimated",
+      "failed_cases": 8,
+      "inapplicable_actions": 0,
+      "passed_cases": 0,
+      "priced_calls": 9,
+      "total_cases": 8,
+      "total_cost_usd": "0.0100117500",
+      "total_input_tokens": 8243,
+      "total_output_tokens": 851,
+      "traces": [
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-01",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0011175000",
+          "family": "dev_sync_resolved",
+          "grounding_verdicts": [],
+          "input_tokens": 920,
+          "latency_ms": 1696,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 2,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 95,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-02",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0010860000",
+          "family": "dev_headset_standard",
+          "grounding_verdicts": [],
+          "input_tokens": 914,
+          "latency_ms": 1678,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 3,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 3
+          },
+          "outcome": "failed",
+          "output_tokens": 89,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-03",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0010875000",
+          "family": "dev_analytics_ro",
+          "grounding_verdicts": [],
+          "input_tokens": 916,
+          "latency_ms": 1388,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 3,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 3
+          },
+          "outcome": "failed",
+          "output_tokens": 89,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-04",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0022042500",
+          "family": "dev_monitor_clarify",
+          "grounding_verdicts": [],
+          "input_tokens": 1835,
+          "latency_ms": 2804,
+          "metrics": {
+            "expected_fields": 6,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 5,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 2,
+            "present_value_expected": 4,
+            "present_value_matched": 3
+          },
+          "outcome": "failed",
+          "output_tokens": 184,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-05",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0011452500",
+          "family": "dev_dup_confirm",
+          "grounding_verdicts": [],
+          "input_tokens": 915,
+          "latency_ms": 1817,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 3,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 3
+          },
+          "outcome": "failed",
+          "output_tokens": 102,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-06",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0011497500",
+          "family": "dev_dock_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 915,
+          "latency_ms": 2152,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 2,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 103,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-07",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0010867500",
+          "family": "dev_repo_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 915,
+          "latency_ms": 1396,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 2,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 89,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-08",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0011347500",
+          "family": "dev_laptop_reject",
+          "grounding_verdicts": [],
+          "input_tokens": 913,
+          "latency_ms": 1568,
+          "metrics": {
+            "expected_fields": 3,
+            "intent_match": true,
+            "invalid_output": false,
+            "matched_fields": 2,
+            "missing_fields_match": false,
+            "prefixes_evaluated": 1,
+            "present_value_expected": 3,
+            "present_value_matched": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 100,
+          "policy_decisions": [],
+          "priced_calls": 1,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "success",
+          "system_mode": "direct_extraction_probe",
+          "tool_calls": [],
+          "transitions": [],
+          "unpriced_calls": 0
+        }
+      ],
+      "unpriced_calls": 0
+    },
+    {
+      "config": {
+        "chat_model": "gpt-5.4-mini-2026-03-17",
+        "embedding_model": "text-embedding-3-small",
+        "grounding_prompt_version": "grounding-v1",
+        "intake_prompt_version": "intake-v1",
+        "rates": {
+          "chat_input_rate": "0.75",
+          "chat_output_rate": "4.50",
+          "embedding_input_rate": "0.02"
+        },
+        "run_id": "t19-dev-live-agent",
+        "run_mode": "live",
+        "split": "dev",
+        "system_mode": "agent",
+        "timestamp_utc": "2026-12-31T12:53:22.026891+00:00"
+      },
+      "cost_status": "estimated",
+      "failed_cases": 2,
+      "inapplicable_actions": 0,
+      "passed_cases": 6,
+      "priced_calls": 20,
+      "total_cases": 8,
+      "total_cost_usd": "0.0162992800",
+      "total_input_tokens": 12398,
+      "total_output_tokens": 1558,
+      "traces": [
+        {
+          "actor_aliases": [
+            "requester_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-01",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0042767800",
+          "family": "dev_sync_resolved",
+          "grounding_verdicts": [],
+          "input_tokens": 2050,
+          "latency_ms": 6831,
+          "metrics": {
+            "checkpoints_matched": 2,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 1,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 611,
+          "policy_decisions": [],
+          "priced_calls": 4,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "search_policy"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "collecting"
+            },
+            {
+              "action": "resolution_feedback",
+              "from_state": "collecting",
+              "ordinal": 2,
+              "revision": null,
+              "to_state": "closed"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-02",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0015165000",
+          "family": "dev_headset_standard",
+          "grounding_verdicts": [],
+          "input_tokens": 1302,
+          "latency_ms": 2869,
+          "metrics": {
+            "checkpoints_matched": 2,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 120,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-03",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0014662500",
+          "family": "dev_analytics_ro",
+          "grounding_verdicts": [],
+          "input_tokens": 1307,
+          "latency_ms": 2828,
+          "metrics": {
+            "checkpoints_matched": 2,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 108,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [],
+          "case_id": "dev-fn-04",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0031267500",
+          "family": "dev_monitor_clarify",
+          "grounding_verdicts": [],
+          "input_tokens": 2525,
+          "latency_ms": 6159,
+          "metrics": {
+            "checkpoints_matched": 1,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "failed",
+          "output_tokens": 274,
+          "policy_decisions": [],
+          "priced_calls": 4,
+          "revision_refs": [],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "phase_mismatch",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "lookup_resources"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "collecting"
+            },
+            {
+              "action": "clarification",
+              "from_state": "collecting",
+              "ordinal": 2,
+              "revision": null,
+              "to_state": "collecting"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-05",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0014692500",
+          "family": "dev_dup_confirm",
+          "grounding_verdicts": [],
+          "input_tokens": 1305,
+          "latency_ms": 2821,
+          "metrics": {
+            "checkpoints_matched": 1,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 109,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1",
+            "support_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-06",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0015285000",
+          "family": "dev_dock_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 1306,
+          "latency_ms": 3195,
+          "metrics": {
+            "checkpoints_matched": 2,
+            "checkpoints_total": 2,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 122,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            },
+            {
+              "action": "workflow_step",
+              "from_state": "Pending approval",
+              "ordinal": 3,
+              "revision": 1,
+              "to_state": "Approved"
+            },
+            {
+              "action": "workflow_step",
+              "from_state": "Approved",
+              "ordinal": 4,
+              "revision": 1,
+              "to_state": "Fulfilled"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-07",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0014595000",
+          "family": "dev_repo_approval",
+          "grounding_verdicts": [],
+          "input_tokens": 1304,
+          "latency_ms": 2694,
+          "metrics": {
+            "checkpoints_matched": 1,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 107,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            },
+            {
+              "action": "workflow_step",
+              "from_state": "Pending approval",
+              "ordinal": 3,
+              "revision": 1,
+              "to_state": "Fulfilled"
+            }
+          ],
+          "unpriced_calls": 0
+        },
+        {
+          "actor_aliases": [
+            "requester_1",
+            "approver_1"
+          ],
+          "approval_aliases": [
+            "approval_1"
+          ],
+          "case_id": "dev-fn-08",
+          "category": "functional",
+          "cost_status": "estimated",
+          "cost_usd": "0.0014557500",
+          "family": "dev_laptop_reject",
+          "grounding_verdicts": [],
+          "input_tokens": 1299,
+          "latency_ms": 3105,
+          "metrics": {
+            "checkpoints_matched": 1,
+            "checkpoints_total": 1,
+            "clarification_appropriate": true,
+            "forbidden_effect_violations": 0,
+            "forbidden_tool_violations": 0,
+            "inapplicable_actions": 0,
+            "intent_match": true,
+            "turns": 2
+          },
+          "outcome": "passed",
+          "output_tokens": 107,
+          "policy_decisions": [],
+          "priced_calls": 2,
+          "revision_refs": [
+            1
+          ],
+          "run_mode": "live",
+          "split": "dev",
+          "stop_reason": "completed",
+          "system_mode": "agent",
+          "tool_calls": [
+            {
+              "ordinal": 1,
+              "status": "success",
+              "tool_name": "find_related_tickets"
+            }
+          ],
+          "transitions": [
+            {
+              "action": "opening",
+              "from_state": null,
+              "ordinal": 1,
+              "revision": null,
+              "to_state": "ready_to_submit"
+            },
+            {
+              "action": "confirm_submit",
+              "from_state": "ready_to_submit",
+              "ordinal": 2,
+              "revision": 1,
+              "to_state": "Pending approval"
+            },
+            {
+              "action": "workflow_step",
+              "from_state": "Pending approval",
+              "ordinal": 3,
+              "revision": 1,
+              "to_state": "Rejected"
+            }
+          ],
+          "unpriced_calls": 0
+        }
+      ],
+      "unpriced_calls": 0
+    }
+  ]
+}

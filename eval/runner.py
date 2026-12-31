@@ -204,6 +204,11 @@ def run_conversational_case(
 
     if obs.outcome != "success":
         stop_reason = obs.outcome
+    else:
+        post_hook = getattr(driver, "post_confirmation_steps", None)
+        if callable(post_hook):
+            for extra_obs in post_hook(case):
+                _absorb(extra_obs, "workflow_step")
 
     required_replies_consumed = all(
         used_counts.get(idx, 0) >= 1 for idx in range(len(case.phase_replies))
