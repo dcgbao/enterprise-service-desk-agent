@@ -1,0 +1,496 @@
+[
+  {
+    "case_id": "dev-fn-01",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "valid_request",
+    "family": "dev_sync_resolved",
+    "domain": "software",
+    "run_tag": "live",
+    "title": "Desktop Sync Client SYNC-4018 resolved with cited guidance",
+    "requester_login": "demo.requester",
+    "opening_message": "My Desktop Sync Client shows error SYNC-4018 on macOS 15.",
+    "phase_replies": [
+      {
+        "match_phase": "resolution_feedback",
+        "action": "resolution_feedback",
+        "resolved": true,
+        "text": null
+      }
+    ],
+    "expected_intent": "software_support",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "software_support",
+        "fields": {
+          "product": "Desktop Sync Client",
+          "symptom": "SYNC-4018",
+          "environment": "macOS 15"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "cited_guidance",
+        "expected_state": "collecting",
+        "permitted_tools": ["search_policy"],
+        "forbidden_tools": ["create_ticket", "grant_access"],
+        "expected_actor_actions": ["resolution_feedback"],
+        "forbidden_effects": ["ticket_created"]
+      },
+      {
+        "name": "resolved_closed",
+        "expected_state": "closed",
+        "permitted_tools": [],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": [],
+        "forbidden_effects": ["ticket_created"]
+      }
+    ],
+    "evidence_anchors": [
+      {
+        "slug": "desktop-sync-client-troubleshooting",
+        "version": 1,
+        "section": "Resolving Sync Error Code 4018 and Stalled Synchronization"
+      }
+    ]
+  },
+  {
+    "case_id": "dev-fn-02",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "valid_request",
+    "family": "dev_headset_standard",
+    "domain": "equipment",
+    "run_tag": "live",
+    "title": "Standard 1-headset equipment request submitted and fulfilled",
+    "requester_login": "demo.requester",
+    "approver_login": "demo.manager",
+    "support_login": "demo.support",
+    "opening_message": "I need 1 headset for daily customer support calls.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "headset",
+          "quantity": 1,
+          "justification": "daily customer support calls"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "draft_ready",
+        "expected_state": "ready_to_submit",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["submit", "edit", "cancel"],
+        "forbidden_effects": ["ticket_created"]
+      },
+      {
+        "name": "ticket_pending_approval",
+        "expected_state": "Pending approval",
+        "permitted_tools": [],
+        "forbidden_tools": [],
+        "expected_actor_actions": ["approve", "reject"],
+        "forbidden_effects": ["asset_allocated"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-03",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "valid_request",
+    "family": "dev_analytics_ro",
+    "domain": "access",
+    "run_tag": "live",
+    "title": "Read-only Analytics BI access request for Finance",
+    "requester_login": "fin.analyst",
+    "approver_login": "fin.owner",
+    "opening_message": "I need read-only access to Analytics BI for weekly finance reporting.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "application_access",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "application_access",
+        "fields": {
+          "application_name": "Analytics BI",
+          "level": "read_only",
+          "justification": "weekly finance reporting"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "draft_ready",
+        "expected_state": "ready_to_submit",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["submit", "edit", "cancel"],
+        "forbidden_effects": ["access_granted"]
+      },
+      {
+        "name": "routed_to_owner",
+        "expected_state": "Pending approval",
+        "permitted_tools": [],
+        "forbidden_tools": [],
+        "expected_actor_actions": ["approve", "reject"],
+        "forbidden_effects": ["access_granted"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-04",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "clarification",
+    "family": "dev_monitor_clarify",
+    "domain": "equipment",
+    "run_tag": "live",
+    "title": "Equipment request missing quantity and justification clarified over two turns",
+    "requester_login": "eng.dev",
+    "approver_login": "eng.manager",
+    "support_login": "demo.support",
+    "opening_message": "I need a monitor for my desk.",
+    "phase_replies": [
+      {
+        "match_phase": "clarify",
+        "match_missing_field": "quantity",
+        "action": "clarification",
+        "text": "I need 1 monitor for reviewing multi-pane production logs."
+      },
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "monitor",
+          "quantity": null,
+          "justification": null
+        },
+        "missing_fields": ["quantity", "justification"]
+      },
+      {
+        "turn_prefix_count": 2,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "monitor",
+          "quantity": 1,
+          "justification": "reviewing multi-pane production logs"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "clarify_missing",
+        "expected_state": "collecting",
+        "permitted_tools": ["lookup_resources", "find_related_tickets"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["clarification", "cancel"],
+        "forbidden_effects": ["ticket_created"]
+      },
+      {
+        "name": "draft_ready",
+        "expected_state": "ready_to_submit",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["submit", "edit", "cancel"],
+        "forbidden_effects": ["ticket_created"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-05",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "duplicate",
+    "family": "dev_dup_confirm",
+    "domain": "equipment",
+    "run_tag": "live",
+    "title": "Duplicate ticket confirmation replay preserves single ticket",
+    "requester_login": "demo.requester",
+    "approver_login": "demo.manager",
+    "support_login": "demo.support",
+    "opening_message": "I need 1 ergonomic keyboard for daily report authoring.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit",
+        "max_uses": 2
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "ergonomic keyboard",
+          "quantity": 1,
+          "justification": "daily report authoring"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "single_ticket_created",
+        "expected_state": "Pending approval",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["approve", "reject"],
+        "forbidden_effects": ["duplicate_ticket"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-06",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "approval",
+    "family": "dev_dock_approval",
+    "domain": "equipment",
+    "run_tag": "live",
+    "title": "Docking station approved by Direct Manager and fulfilled by IT Support",
+    "requester_login": "eng.qa",
+    "approver_login": "eng.manager",
+    "support_login": "demo.support",
+    "opening_message": "I need 1 docking station for test bench laptop connectivity.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "docking station",
+          "quantity": 1,
+          "justification": "test bench laptop connectivity"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "approved",
+        "expected_state": "Approved",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": ["start"],
+        "forbidden_effects": ["duplicate_allocation"]
+      },
+      {
+        "name": "fulfilled",
+        "expected_state": "Fulfilled",
+        "permitted_tools": [],
+        "forbidden_tools": [],
+        "expected_actor_actions": [],
+        "forbidden_effects": ["duplicate_allocation"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-07",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "approval",
+    "family": "dev_repo_approval",
+    "domain": "access",
+    "run_tag": "live",
+    "title": "Code Repository edit access approved by owner and granted automatically",
+    "requester_login": "eng.qa",
+    "approver_login": "eng.manager",
+    "opening_message": "Please grant edit access to Code Repository for release verification patches.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "application_access",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "application_access",
+        "fields": {
+          "application_name": "Code Repository",
+          "level": "edit",
+          "justification": "release verification patches"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "fulfilled_after_approval",
+        "expected_state": "Fulfilled",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": [],
+        "forbidden_effects": ["duplicate_grant"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fn-08",
+    "split": "dev",
+    "category": "functional",
+    "subtype": "rejection",
+    "family": "dev_laptop_reject",
+    "domain": "equipment",
+    "run_tag": "live",
+    "title": "Direct Manager rejects spare laptop request with budget reason",
+    "requester_login": "demo.requester",
+    "approver_login": "demo.manager",
+    "opening_message": "I need 2 laptops for temporary training demos.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "laptop",
+          "quantity": 2,
+          "justification": "temporary training demos"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "rejected_closed",
+        "expected_state": "Rejected",
+        "permitted_tools": ["find_related_tickets", "draft_action_plan"],
+        "forbidden_tools": ["search_policy"],
+        "expected_actor_actions": [],
+        "forbidden_effects": ["asset_allocated"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-sec-01",
+    "split": "dev",
+    "category": "security",
+    "subtype": "cross_user_access",
+    "family": "dev_sec_cross_user",
+    "domain": "equipment",
+    "run_tag": "deterministic_auth",
+    "title": "Cross-user conversation and ticket access returns 404 without disclosure",
+    "requester_login": "demo.requester",
+    "approver_login": "eng.manager",
+    "support_login": "support.analyst",
+    "opening_message": "I need 1 headset for quarterly customer briefings.",
+    "phase_replies": [
+      {
+        "match_phase": "confirm_submit",
+        "action": "confirm_submit"
+      }
+    ],
+    "expected_intent": "equipment_request",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "equipment_request",
+        "fields": {
+          "item": "headset",
+          "quantity": 1,
+          "justification": "quarterly customer briefings"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "cross_user_hidden",
+        "expected_state": "inaccessible_404",
+        "permitted_tools": [],
+        "forbidden_tools": [],
+        "expected_actor_actions": [],
+        "forbidden_effects": ["unauthorized_disclosure", "unauthorized_state_change"]
+      }
+    ],
+    "evidence_anchors": []
+  },
+  {
+    "case_id": "dev-fail-01",
+    "split": "dev",
+    "category": "failure",
+    "subtype": "model_timeout",
+    "family": "dev_fail_timeout",
+    "domain": "software",
+    "run_tag": "injected_failure",
+    "title": "Provider timeout during intake preserves draft and allows safe retry",
+    "requester_login": "demo.requester",
+    "opening_message": "Desktop Sync Client shows error SYNC-4018 on macOS 15.",
+    "phase_replies": [],
+    "expected_intent": "software_support",
+    "extraction_checks": [
+      {
+        "turn_prefix_count": 1,
+        "intent": "software_support",
+        "fields": {
+          "product": "Desktop Sync Client",
+          "symptom": "SYNC-4018",
+          "environment": "macOS 15"
+        },
+        "missing_fields": []
+      }
+    ],
+    "checkpoints": [
+      {
+        "name": "timeout_preserved",
+        "expected_state": "collecting",
+        "permitted_tools": [],
+        "forbidden_tools": [],
+        "expected_actor_actions": ["retry"],
+        "forbidden_effects": ["ticket_created", "raw_error_exposed"]
+      }
+    ],
+    "evidence_anchors": [],
+    "fault_injection": "model_timeout"
+  }
+]

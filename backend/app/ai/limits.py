@@ -103,6 +103,21 @@ def reserve_ingestion(engine: Engine, settings: ModelSettings, *, retry: int, de
         return Reservation(day, amount, rates, deadline, retry + 1, retry, "")
 
 
+def reserve_direct_chat(engine: Engine, settings: ModelSettings, *, deadline: float) -> Reservation:
+    """Reserve worst-case chat spend against the shared daily ledger for direct evaluation calls."""
+    if (
+        settings.chat_input_rate is None
+        or settings.chat_output_rate is None
+        or settings.daily_model_budget is None
+    ):
+        raise Blocked("pricing_unavailable")
+    rates = Rates(settings.chat_input_rate, settings.chat_output_rate)
+    amount = rates.cost(settings.model_input_tokens, settings.chat_output_tokens)
+    with Session(engine) as db, db.begin():
+        day = _reserve_spend(db, settings, amount, deadline)
+        return Reservation(day, amount, rates, deadline, 1, 0, "")
+
+
 def reserve(
     engine: Engine,
     settings: ModelSettings,
