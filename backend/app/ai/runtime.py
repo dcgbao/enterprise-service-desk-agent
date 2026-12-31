@@ -28,14 +28,15 @@ class UnsafeTracing(Exception):
 
 
 def report(node: str, outcome: str, correlation_id: UUID, started: float):
-    logger.warning(
+    logger.log(
+        logging.INFO if outcome == "success" else logging.WARNING,
         json.dumps(
             {
                 "timestamp": datetime.now(UTC).isoformat(),
                 "node": node,
                 "duration_ms": round((monotonic() - started) * 1000),
                 "outcome": outcome,
-                "error_class": outcome,
+                "error_class": None if outcome == "success" else outcome,
                 "correlation_id": str(correlation_id),
             }
         )

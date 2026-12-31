@@ -11,6 +11,7 @@ from app.ai.contracts import REQUIRED, IntakeResult, Intent, normalized
 from app.ai.limits import bound_statement
 from app.ai.prompts import RequesterText
 from app.db.models import AccessRule, Application, EquipmentItem
+from app.services.authorization import department_access
 from app.services.intake import VALID_ACCESS_LEVELS, InvalidInput, validate_quantity
 from app.services.priority import (
     MAX_PRIORITY_EVIDENCE_LENGTH,
@@ -210,7 +211,7 @@ def _catalog(engine, department, equipment, facts, spans, deadline):
                     select(AccessRule.app_id).where(
                         AccessRule.app_id == ref,
                         AccessRule.level == facts["level"],
-                        AccessRule.department == department,
+                        department_access(department),
                     )
                 ):
                     return

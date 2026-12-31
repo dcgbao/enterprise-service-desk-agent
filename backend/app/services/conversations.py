@@ -17,7 +17,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.ai.contracts import valid_text
+from app.ai.contracts import normalized, valid_text
 from app.ai.limits import Blocked, Turn
 from app.ai.prompts import RequesterText
 from app.db.models import (
@@ -275,8 +275,14 @@ def read(engine, actor, cid, turn_id=None):
         elif phase == DraftPhase.READY_TO_SUBMIT:
             actions = ["submit", "edit", "cancel"]
         # An historical turn replay keeps the original exchange. Current detail links its ticket.
-        ticket_id = None if turn_id else db.scalar(
-            requester_tickets(actor).with_only_columns(Ticket.id).where(Ticket.conversation_id == cid)
+        ticket_id = (
+            None
+            if turn_id
+            else db.scalar(
+                requester_tickets(actor)
+                .with_only_columns(Ticket.id)
+                .where(Ticket.conversation_id == cid)
+            )
         )
         return ConversationView(
             ticket_id=ticket_id,
@@ -380,7 +386,7 @@ def admit(engine: Engine, turn: Turn, request: TurnRequest, deadline: datetime) 
                     phase=DraftPhase.COLLECTING,
                     validated_fields=draft.validated_fields,
                     missing_fields=list(draft.missing_fields),
-                    evidence_refs=list(draft.evidence_refs),
+                    evidence_refs=[],
                 )
                 version = draft.version
             record_receipt(
@@ -428,7 +434,18 @@ def step(engine, work, limit, count=1):
         return _counters(row)
 
 
-def finish(engine, work, *, phase, fields, gaps, answer, outcome, fallback=False):
+def software_problem(fields: dict) -> tuple[str, str, str] | None:
+    """Return the normalized problem identity that scopes software evidence."""
+    if fields.get("category") != "software":
+        return None
+    values = [fields.get(key) for key in ("product", "symptoms", "environment")]
+    if any(value is not None and not isinstance(value, str) for value in values):
+        return None
+    product, symptoms, environment = (normalized(value or "").casefold() for value in values)
+    return (product, symptoms, environment) if product and symptoms else None
+
+
+def finish(engine, work, *, phase, fields, gaps, answer, outcome, evidence_refs, fallback=False):
     t = work.turn
     with Session(engine) as db, db.begin():
         conversation = _owned(db, t.actor, t.conversation_id, lock=True)
@@ -446,7 +463,11 @@ def finish(engine, work, *, phase, fields, gaps, answer, outcome, fallback=False
             phase=phase,
             validated_fields=fields,
             missing_fields=gaps,
-            evidence_refs=list(work.draft.evidence_refs) if work.draft else [],
+            evidence_refs=(
+                evidence_refs
+                if phase != DraftPhase.CLOSED and "intent" not in gaps and software_problem(fields)
+                else []
+            ),
         )
         _message(db, conversation, t.turn_id, 1, answer)
         row.outcome = outcome

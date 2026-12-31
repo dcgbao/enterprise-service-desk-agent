@@ -10,6 +10,7 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import httpx2
+from langchain_core.messages import AIMessage
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -119,6 +120,30 @@ class ModelAdapter:
         """One bounded, usage-accounted provider batch."""
         return self._run(batch, "ingestion", texts, version="inapplicable")
 
+    def select_tool(
+        self,
+        turn: Turn,
+        text: str,
+        *,
+        tools: tuple,
+        context: dict,
+        history: tuple[RequesterText, ...] = (),
+        required: bool = False,
+    ) -> Result[AIMessage]:
+        if not tools or (required and len(tools) != 1):
+            return Result("invalid_input")
+        return self._run(
+            turn,
+            "tool_selection",
+            text,
+            instruction=prompts.TOOL_SELECTION,
+            version="tools-v1",
+            history=history,
+            tools=tools,
+            tool_context=context,
+            required=required,
+        )
+
     def probe_binding(self, turn: Turn) -> Result[bool]:
         """Compatibility check only. No dispatcher and no user-selected operation."""
         return self._run(turn, "probe", "ok", CompatibilityProbe, prompts.PROBE, "probe-v1")
@@ -135,12 +160,18 @@ class ModelAdapter:
         history=(),
         prior_application=None,
         passages=None,
+        tools=(),
+        tool_context=None,
+        required=False,
     ):
         ingestion = isinstance(turn, IngestionBatch)
         settings = self.settings
         started = monotonic()
         attempts = []
-        model = (settings.chat_model if schema else settings.embedding_model) if settings else None
+        embedding = schema is None and not tools
+        model = (
+            (settings.embedding_model if embedding else settings.chat_model) if settings else None
+        )
 
         def blocked(reason):
             event = {
@@ -167,7 +198,7 @@ class ModelAdapter:
         if not settings.openai_api_key or not settings.openai_api_key.get_secret_value().strip():
             return blocked("unconfigured")
         payload = text
-        if not schema:
+        if embedding:
             passages_to_embed = text if ingestion else (text,)
             char_limit = 24000 if ingestion else settings.message_chars
             if not passages_to_embed or not all(
@@ -196,6 +227,8 @@ class ModelAdapter:
                     RequesterText(turn.turn_id, text),
                     history,
                     passages,
+                    tools=tools,
+                    tool_context=tool_context,
                 )
             except (ValueError, TypeError, AttributeError):
                 return blocked("invalid_input")
@@ -222,13 +255,20 @@ class ModelAdapter:
                             self.engine,
                             settings,
                             turn,
-                            embedding=schema is None,
+                            embedding=embedding,
                             retry=bool(retry),
                             deadline=deadline,
                         )
                     deadline = reservation.deadline
                     reply = provider.invoke(
-                        settings, schema, payload, deadline, self.transport, dispatch=dispatch
+                        settings,
+                        schema,
+                        payload,
+                        deadline,
+                        self.transport,
+                        dispatch=dispatch,
+                        tools=tools,
+                        required=required,
                     )
             except Inaccessible:
                 blocked("inaccessible")

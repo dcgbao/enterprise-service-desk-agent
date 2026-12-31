@@ -113,6 +113,33 @@ class _Dispatch:
                 client.close()
 
 
+def validate_native(message: AIMessage, tools, required: bool = False):
+    """Validate the native envelope and strict arguments without dispatching anything."""
+    if not isinstance(message, AIMessage) or message.invalid_tool_calls:
+        raise ValueError("Invalid tool response")
+    finish = message.response_metadata.get("finish_reason")
+    if finish == "content_filter" or message.additional_kwargs.get("refusal"):
+        return "refusal", None
+    if message.additional_kwargs.get("function_call"):
+        raise ValueError("Unexpected legacy call")
+    calls = message.tool_calls
+    if not calls and finish == "stop" and not required:
+        return "success", message
+    if finish not in {"stop", "tool_calls"} or len(calls) != 1:
+        raise ValueError("Expected one native call")
+    call = calls[0]
+    call_id = call.get("id")
+    if (
+        not isinstance(call_id, str)
+        or not 1 <= len(call_id) <= 128
+        or not all(33 <= ord(ch) <= 126 for ch in call_id)
+    ):
+        raise ValueError("Invalid call reference")
+    by_name = {tool.__name__: tool for tool in tools}
+    by_name[call["name"]].model_validate(call["args"], strict=True)
+    return "success", message
+
+
 def valid_vector(vector, dimensions: int) -> bool:
     if not isinstance(vector, list) or len(vector) != dimensions:
         return False
@@ -129,15 +156,18 @@ def _invoke(
     expires: float,
     transport: httpx2.MockTransport | None,
     dispatch: _Dispatch,
+    tools: tuple = (),
+    required: bool = False,
 ) -> Reply:
-    batch = schema is None and isinstance(payload, tuple)
+    chat_call = schema is not None or bool(tools)
+    batch = not chat_call and isinstance(payload, tuple)
     expected_count = len(payload) if batch else 1
     inputs = outputs = None
     refused = False
     invalid_envelope = False
 
     def before(request):
-        path = "/chat/completions" if schema else "/embeddings"
+        path = "/chat/completions" if chat_call else "/embeddings"
         if request.method != "POST" or str(request.url) != OPENAI_ENDPOINT + path:
             raise RuntimeError("Unexpected provider destination")
         remaining = dispatch.start(client, expires)
@@ -158,13 +188,13 @@ def _invoke(
             response.read()
             invalid_envelope = True
             body = json.loads(response.content, object_pairs_hook=_unique)
-            expected = settings.chat_model if schema else settings.embedding_model
+            expected = settings.chat_model if chat_call else settings.embedding_model
             if body.get("model") != expected:
                 raise ValueError("Unexpected model")
             usage = body.get("usage") or {}
             if isinstance(usage, dict):
                 i = usage.get("prompt_tokens")
-                o = usage.get("completion_tokens") if schema else 0
+                o = usage.get("completion_tokens") if chat_call else 0
                 if type(i) is int and 0 < i <= 1_000_000:
                     inputs = i
                 if type(o) is int and 0 <= o <= 1_000_000:
@@ -177,10 +207,10 @@ def _invoke(
                     and (type(total) is not int or total != inputs + outputs)
                 ):
                     inputs = outputs = None
-            entries = body.get("choices" if schema else "data")
+            entries = body.get("choices" if chat_call else "data")
             if not isinstance(entries, list) or len(entries) != expected_count:
                 raise ValueError("Unexpected response count")
-            if schema:
+            if chat_call:
                 choice = entries[0]
                 message = choice.get("message") or {}
                 # Classify filters before the SDK tries to parse a partial completion.
@@ -199,7 +229,7 @@ def _invoke(
                 raise ValueError("Invalid embedding entries")
             if refused:
                 raise ValueError("Refused")
-            if schema is CompatibilityProbe:
+            if schema is CompatibilityProbe or (tools and message.get("tool_calls")):
                 calls = message.get("tool_calls")
                 if (
                     not isinstance(calls, list)
@@ -231,7 +261,7 @@ def _invoke(
                 )
             ) as client,
         ):
-            if schema is None:
+            if not chat_call:
                 embeddings = settings.embeddings(timeout, client)
                 if batch:
                     vectors = embeddings.embed_documents(list(payload), chunk_size=expected_count)
@@ -242,6 +272,14 @@ def _invoke(
                 ):
                     raise ValueError("Invalid embedding")
                 outcome, value = "success", vectors if batch else vectors[0]
+            elif tools:
+                bound = settings.chat(timeout, client).bind_tools(
+                    list(tools),
+                    strict=True,
+                    parallel_tool_calls=False,
+                    tool_choice=tools[0].__name__ if required else "auto",
+                )
+                outcome, value = validate_native(bound.invoke(payload), tools, required)
             elif schema is CompatibilityProbe:
                 bound = settings.chat(timeout, client).bind_tools(
                     [CompatibilityProbe],
@@ -309,22 +347,26 @@ def capacity():
             _SLOTS.release()
 
 
-def invoke(settings, schema, payload, deadline, transport=None, *, dispatch=None) -> Reply:
+def invoke(
+    settings, schema, payload, deadline, transport=None, *, dispatch=None, tools=(), required=False
+) -> Reply:
     if dispatch is not None:
-        return _submit(settings, schema, payload, deadline, transport, dispatch)
+        return _submit(settings, schema, payload, deadline, transport, dispatch, tools, required)
     try:
         with capacity() as slot:
-            return _submit(settings, schema, payload, deadline, transport, slot)
+            return _submit(settings, schema, payload, deadline, transport, slot, tools, required)
     except Blocked as stop:
         return Reply(str(stop))
 
 
-def _submit(settings, schema, payload, deadline, transport, dispatch) -> Reply:
+def _submit(settings, schema, payload, deadline, transport, dispatch, tools, required) -> Reply:
     for name in ("openai", "httpx2", "httpcore2", "langchain_openai", "langchain_core"):
         logging.getLogger(name).setLevel(logging.CRITICAL + 1)
     expires = min(deadline, monotonic() + settings.provider_timeout_seconds)
     try:
-        future = _WORKERS.submit(_invoke, settings, schema, payload, expires, transport, dispatch)
+        future = _WORKERS.submit(
+            _invoke, settings, schema, payload, expires, transport, dispatch, tools, required
+        )
     except RuntimeError:
         return Reply("provider_error")
     dispatch.submitted = True

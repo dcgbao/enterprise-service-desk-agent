@@ -7,7 +7,16 @@ from uuid import UUID
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from app.db.models import Application, Approval, Conversation, Revision, Ticket, User, UserRole
+from app.db.models import (
+    AccessRule,
+    Application,
+    Approval,
+    Conversation,
+    Revision,
+    Ticket,
+    User,
+    UserRole,
+)
 
 
 class Role(StrEnum):
@@ -56,6 +65,11 @@ def support_tickets(actor: Actor):
         Ticket.support_id == actor.user_id,
         Ticket.requester_id != actor.user_id,
     )
+
+
+def department_access(department: str):
+    """Scope access levels to the requester's current department."""
+    return AccessRule.department == department
 
 
 def assigned_approvals(actor: Actor):

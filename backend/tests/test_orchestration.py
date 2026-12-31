@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from model_fixture import chat, config, intake
+from model_fixture import chat, config, intake, native_chat, vector
 from postgres_fixture import disposable_postgres
 from sqlalchemy.orm import Session
 
@@ -62,13 +62,22 @@ def environment(monkeypatch, postgres):
 
 
 @contextmanager
-def browser(*responses, **overrides):
+def browser(*responses, tool_responses=(), tool_requests=None, **overrides):
     answers = iter(responses)
+    native = iter(tool_responses)
     requests = []
 
     def mock(request):
-        requests.append(json.loads(request.content))
-        reply = next(answers)
+        payload = json.loads(request.content)
+        if "/embeddings" in str(request.url):
+            return httpx2.Response(200, json=vector())
+        if "tools" in payload:
+            if tool_requests is not None:
+                tool_requests.append(payload)
+            reply = next(native, chat(None))
+        else:
+            requests.append(payload)
+            reply = next(answers)
         if callable(reply):
             reply = reply()
         if isinstance(reply, Exception):
@@ -681,7 +690,7 @@ def test_invalid_edit_and_supported_priority_across_turns(postgres):
         assert invalid["draft"]["quantity"] is None and len(calls) == 3
 
 
-def test_software_stops_before_retrieval(postgres):
+def test_software_abstains_without_a_valid_native_search(postgres):
     response = intake(intent="software_support", product="VPN", symptom="fails")
     with browser(chat(response)) as (client, calls):
         headers = login(client, postgres)
@@ -954,3 +963,291 @@ def test_dropped_lock_connection_allows_reacquisition(postgres, monkeypatch):
             assert not sessions[-1].closed
         assert len(sessions) == 2
         assert all(connection.closed for connection in sessions)
+
+
+@pytest.fixture(scope="module")
+def software_chunk(postgres):
+    chunk_id = uuid4()
+    with postgres[0].connect() as db:
+        (document_id,) = db.execute(
+            "INSERT INTO kb_documents (slug,version,title,audience,active,content_hash,embedding_model) "
+            "VALUES ('vpn-orchestration',1,'VPN','employees',true,'fixture','text-embedding-3-small') RETURNING id"
+        ).fetchone()
+        db.execute(
+            "INSERT INTO kb_chunks (id,document_id,ordinal,section,text,embedding) "
+            "VALUES (%s,%s,0,'VPN','Private test passage',%s::vector)",
+            (chunk_id, document_id, json.dumps([0.1] * 1536)),
+        )
+    return str(chunk_id)
+
+
+def test_native_search_persists_evidence_without_grounded_answer(postgres, software_chunk):
+    chunk_id = software_chunk
+    result = chat(intake(intent="software_support", product="VPN", symptom="fails"))
+    tool_requests = []
+    with browser(
+        result,
+        tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
+        tool_requests=tool_requests,
+    ) as (client, calls):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        body = message("VPN fails")
+        view = send(client, headers, cid, body)
+        assert view["outcome"] == "deferred" and view["phase"] == "collecting"
+        assert view["messages"][-1]["citations"] == []
+        assert "Private test passage" not in json.dumps(view)
+        assert checkpoint(client, "intake", cid).values["evidence_ids"] == [str(chunk_id)]
+        assert send(client, headers, cid, body) == view
+        assert len(tool_requests) == len(calls) == 1
+        selected = tool_requests[0]
+        assert [tool["function"]["name"] for tool in selected["tools"]] == ["search_policy"]
+        assert selected["tool_choice"]["function"]["name"] == "search_policy"
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT evidence_refs FROM intake_drafts WHERE conversation_id=%s", (cid,)
+            ).fetchone()[0] == [str(chunk_id)]
+            assert db.execute(
+                "SELECT provider_attempts, retries_used, graph_steps FROM intake_turns WHERE conversation_id=%s",
+                (cid,),
+            ).fetchone() == (3, 0, 5)
+            assert db.execute(
+                "SELECT count(*) FROM tickets WHERE conversation_id=%s", (cid,)
+            ).fetchone() == (0,)
+
+
+def test_native_plan_cannot_confirm_equipment(postgres):
+    tools = []
+    with browser(
+        chat(COMPLETE),
+        tool_responses=[
+            native_chat("draft_action_plan", {"purpose": "submit", "evidence_ids": []})
+        ],
+        tool_requests=tools,
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        preview = send(client, headers, cid, message())
+        assert preview["outcome"] == "preview" and preview["allowed_actions"] == [
+            "submit",
+            "edit",
+            "cancel",
+        ]
+        assert {tool["function"]["name"] for tool in tools[0]["tools"]} == {
+            "find_related_tickets",
+            "draft_action_plan",
+        }
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT count(*) FROM tickets WHERE conversation_id=%s", (cid,)
+            ).fetchone() == (0,)
+        assert confirm(client, keyed(headers), cid).status_code == 201
+
+
+def evidence_refs(postgres, cid):
+    with postgres[0].connect() as db:
+        return db.execute(
+            "SELECT evidence_refs FROM intake_drafts WHERE conversation_id=%s ORDER BY version",
+            (cid,),
+        ).fetchall()
+
+
+@pytest.mark.parametrize("interruption", ["step_limit", "deadline"])
+def test_changed_category_fallback_drops_evidence_and_restarts_clean(
+    postgres,
+    software_chunk,
+    monkeypatch,
+    interruption,
+):
+    tools = []
+    with browser(
+        chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        chat(COMPLETE),
+        tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
+        tool_requests=tools,
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        assert send(client, headers, cid, message("VPN fails"))["outcome"] == "deferred"
+        runtime = client.app.state.intake
+        if interruption == "step_limit":
+            runtime.step_limit = 1
+        else:
+            extract = runtime.model.extract
+
+            def expire_after_classification(turn, *args, **kwargs):
+                result = extract(turn, *args, **kwargs)
+                assert result.outcome == "success"
+                with postgres[0].connect() as db:
+                    db.execute(
+                        "UPDATE intake_turns SET deadline_at=now() WHERE turn_id=%s",
+                        (turn.turn_id,),
+                    )
+                return result
+
+            monkeypatch.setattr(runtime.model, "extract", expire_after_classification)
+        body = message(version=1)
+        fallback = send(client, headers, cid, body)
+        assert fallback["outcome"] == interruption
+        assert fallback["draft"]["category"] == "equipment"
+        assert evidence_refs(postgres, cid) == [([software_chunk],), ([],)]
+        assert len(tools) == 1
+
+    with browser(chat(COMPLETE)) as (client, calls):
+        headers = login(client, postgres)
+        assert send(client, headers, cid, body) == fallback and not calls
+        preview = send(client, headers, cid, message(version=2))
+        assert preview["outcome"] == "preview"
+        assert checkpoint(client, "intake", cid).values["evidence_ids"] == []
+        assert evidence_refs(postgres, cid)[-1] == ([],)
+
+
+@pytest.mark.parametrize(
+    ("text", "extracted", "compatible"),
+    [
+        ("DNS client fails", {"product": "DNS client"}, False),
+        ("It now freezes", {"symptom": "freezes"}, False),
+        ("macOS", {"environment": "macOS"}, False),
+        (
+            "I cannot work",
+            {"reported_urgency": "blocked", "priority_evidence": "I cannot work"},
+            True,
+        ),
+    ],
+)
+def test_software_evidence_compatibility_when_no_replacement(
+    postgres, software_chunk, text, extracted, compatible
+):
+    with browser(
+        chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        chat(intake(intent="software_support", **extracted)),
+        tool_responses=[
+            native_chat("search_policy", {"query": "VPN fails"}),
+            httpx2.ReadTimeout("fixture timeout"),
+        ],
+        provider_retries=0,
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        send(client, headers, cid, message("VPN fails"))
+        send(client, headers, cid, message(text, 1))
+        expected = [software_chunk] if compatible else []
+        assert evidence_refs(postgres, cid) == [([software_chunk],), (expected,)]
+        assert checkpoint(client, "intake", cid).values["evidence_ids"] == expected
+
+
+@pytest.mark.parametrize("closing", ["cancel", "out_of_scope"])
+def test_closed_draft_drops_evidence(postgres, software_chunk, closing):
+    with browser(
+        chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        chat(intake(intent="out_of_scope")),
+        tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        send(client, headers, cid, message("VPN fails"))
+        close = (
+            message(None, 1, action="cancel")
+            if closing == "cancel"
+            else message("Reserve a restaurant", 1)
+        )
+        assert send(client, headers, cid, close)["phase"] == "closed"
+        assert evidence_refs(postgres, cid) == [([software_chunk],), ([],)]
+
+
+def test_unresolved_intent_and_resume_do_not_reuse_stale_tool_data(postgres, software_chunk):
+    tools = []
+    with browser(
+        chat(intake(intent="software_support", product="VPN", symptom="fails")),
+        chat(intake(intent="unclear")),
+        tool_responses=[native_chat("search_policy", {"query": "VPN fails"})],
+        tool_requests=tools,
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        send(client, headers, cid, message("VPN fails"))
+        ambiguous = message("I need something different", 1)
+        original = send(client, headers, cid, ambiguous)
+        assert original["missing_fields"][0] == "intent"
+        assert (
+            original["messages"][-1]["text"]
+            == "Do you need equipment, software help, or application access?"
+        )
+        assert len(tools) == 1
+        with postgres[0].connect() as db:
+            assert db.execute(
+                "SELECT provider_attempts FROM intake_turns WHERE turn_id=%s",
+                (ambiguous["turn_id"],),
+            ).fetchone() == (1,)
+        assert evidence_refs(postgres, cid) == [([software_chunk],), ([],)]
+        # Simulate a saved orchestration snapshot carrying obsolete references.
+        runtime = client.app.state.intake
+        runtime.graph.update_state(
+            {"configurable": {"thread_id": f"intake/{cid}"}},
+            {"evidence_ids": [software_chunk], "tool_note": "obsolete tool note"},
+            as_node="persist",
+        )
+    with browser(chat(COMPLETE)) as (client, calls):
+        headers = login(client, postgres)
+        assert send(client, headers, cid, ambiguous) == original and not calls
+        snapshot = checkpoint(client, "intake", cid)
+        assert snapshot.interrupts and snapshot.values["evidence_ids"] == []
+        assert snapshot.values["tool_note"] == ""
+        assert send(client, headers, cid, message(version=2))["outcome"] == "preview"
+        assert evidence_refs(postgres, cid)[-1] == ([],)
+
+
+def test_no_op_edit_asks_what_to_change_without_tools(postgres):
+    tools = []
+    with browser(chat(COMPLETE), chat(COMPLETE), tool_requests=tools) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        send(client, headers, cid, message())
+        edit = message(version=1, phase="ready_to_submit", action="edit")
+        reply = send(client, headers, cid, edit)
+        assert reply["missing_fields"] == ["edit"]
+        assert reply["messages"][-1]["text"] == "What would you like to change?"
+        assert len(tools) == 1
+
+
+def test_software_clarification_does_not_show_application_catalog(postgres):
+    with browser(
+        chat(intake(intent="software_support", product="VPN")),
+        tool_responses=[native_chat("lookup_resources", {"kind": "catalog", "name": None})],
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        reply = send(client, headers, cid, message("Need help with VPN"))
+        assert reply["messages"][-1]["text"] == "What problem or error do you see?"
+
+
+def test_access_level_clarification_groups_permitted_choices(postgres):
+    app_id = uuid4()
+    with postgres[0].connect() as db:
+        db.execute(
+            "INSERT INTO applications (id,name,active,owner_id) VALUES (%s,'Review Portal',true,%s)",
+            (app_id, MANAGER),
+        )
+        db.execute(
+            "INSERT INTO access_rules (app_id,level,department) VALUES (%s,'read_only','Operations'), (%s,'edit','Operations')",
+            (app_id, app_id),
+        )
+    with browser(
+        chat(
+            intake(
+                intent="application_access",
+                application_name="Review Portal",
+                justification="client calls",
+            )
+        ),
+        tool_responses=[
+            native_chat("lookup_resources", {"kind": "catalog", "name": "Review Portal"})
+        ],
+    ) as (client, _):
+        headers = login(client, postgres)
+        cid = create(client, headers)
+        reply = send(client, headers, cid, message("Review Portal access for client calls"))
+        assert reply["missing_fields"] == ["level"]
+        assert reply["messages"][-1]["text"] == (
+            "Which permitted access level do you need? Available information for your request includes Review Portal (edit, read-only)."
+        )

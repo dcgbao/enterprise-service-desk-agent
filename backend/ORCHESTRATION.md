@@ -77,3 +77,30 @@ access. Historical turn responses keep their original snapshot.
   endpoint rechecks the version, approval and assignment before acting.
   The approval projection offers `approve` and `reject` while actionable.
   Requester ticket edits belong to T16.
+
+## Native tools for T13
+
+The intake graph selects tools in a separate model node after structured extraction.
+The server chooses the allowlist from the validated category and current route.
+
+| Phase | Available tools |
+| --- | --- |
+| Intake clarification | `lookup_resources`, `find_related_tickets` |
+| Software evidence | `search_policy` |
+| Preview planning | `find_related_tickets`, `draft_action_plan` |
+
+Lookup and planning calls are optional. An eligible software report uses one
+native search selection. The intake records permitted evidence IDs without
+displaying troubleshooting steps. T14 can extend the software path with
+grounded answers, evidence sufficiency checks and one distinct refinement.
+Evidence follows the normalized software product, symptoms, and environment.
+Closing or changing the problem drops current references while preserving older draft
+versions. Intent-disambiguation and no-op edit questions skip tool selection.
+
+The dispatcher accepts native calls with strict arguments and produces a typed
+`ToolMessage` tied to the original call ID. Each execution uses the server's
+authenticated requester, open turn and validated draft. Resource lookup returns
+up to ten eligible choices or owned resources. Related-ticket matching returns
+up to three owned nonterminal tickets using the current revision. A proposal can
+reference only evidence retrieved in the same turn. All model calls and query
+embeddings share T08 usage controls, and tool work charges the graph's step budget.

@@ -14,6 +14,7 @@ from app.ai.adapter import ModelAdapter
 from app.ai.contracts import REQUIRED, Intent
 from app.ai.limits import Blocked, Turn
 from app.ai.runtime import graph_lock, report, waiting
+from app.ai.tools import Phase, RelatedResult, ResourcesResult, ToolSession, schemas
 from app.ai.validation import IntakeProposal
 from app.db.connections import Database
 from app.services import conversations as store
@@ -51,6 +52,7 @@ class IntakeState(TypedDict):
     fields: dict
     gaps: list[str]
     question: str
+    tool_note: str
     tried_queries: list[str]
     evidence_ids: list[str]
     steps: int
@@ -60,13 +62,20 @@ class IntakeState(TypedDict):
     outcome: str
 
 
+@dataclass(frozen=True)
+class DraftCandidate:
+    fields: dict
+    gaps: list[str]
+    evidence_ids: list[str]
+
+
 @dataclass
 class Context:
     engine: Engine
     model: ModelAdapter
     work: store.Work
     limit: int
-    candidate: tuple[dict, list[str]] | None = None
+    candidate: DraftCandidate | None = None
 
     def step(self, count=1):
         return store.step(self.engine, self.work, self.limit, count)
@@ -74,6 +83,15 @@ class Context:
 
 def initial(work):
     draft = work.draft
+    evidence_ids = []
+    if (
+        draft
+        and draft.phase == DraftPhase.COLLECTING
+        and "intent" not in draft.missing_fields
+        and work.request.action != "cancel"
+        and store.software_problem(draft.validated_fields)
+    ):
+        evidence_ids = list(draft.evidence_refs)
     return IntakeState(
         conversation_id=str(work.turn.conversation_id),
         turn_id=str(work.turn.turn_id),
@@ -82,8 +100,9 @@ def initial(work):
         fields=dict(draft.validated_fields) if draft else {},
         gaps=list(draft.missing_fields) if draft else [],
         question="",
+        tool_note="",
         tried_queries=[],
-        evidence_ids=list(draft.evidence_refs) if draft else [],
+        evidence_ids=evidence_ids,
         outcome="",
         **work.counters,
     )
@@ -142,12 +161,18 @@ def _merge(previous: dict, proposal: IntakeProposal, work: store.Work):
     return fields
 
 
+def _same_details(previous: dict, fields: dict) -> bool:
+    return {key: value for key, value in previous.items() if not key.startswith("_")} == {
+        key: value for key, value in fields.items() if not key.startswith("_")
+    }
+
+
 def _classify(state: IntakeState, runtime: Runtime[Context]):
     ctx = runtime.context
     work = ctx.work
     counters = ctx.step()
     if work.request.action == "cancel":
-        return {**counters, "outcome": "cancelled"}
+        return {**counters, "outcome": "cancelled", "evidence_ids": []}
     if work.counters["provider_attempts"]:
         # A crash after dispatch has an uncertain outcome. Do not spend again.
         return {**counters, "outcome": "interrupted"}
@@ -160,13 +185,12 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
     proposal = result.value
     intent = proposal.parsed.intent
     if intent == Intent.OUT_OF_SCOPE:
-        return {**counters, "outcome": "out_of_scope"}
+        ctx.candidate = DraftCandidate(state["fields"], state["gaps"], [])
+        return {**counters, "outcome": "out_of_scope", "evidence_ids": []}
     if intent == Intent.UNCLEAR:
-        return {
-            **counters,
-            "outcome": "clarify",
-            "gaps": ["intent", *[g for g in state["gaps"] if g != "intent"]],
-        }
+        gaps = ["intent", *[gap for gap in state["gaps"] if gap != "intent"]]
+        ctx.candidate = DraftCandidate(state["fields"], gaps, [])
+        return {**counters, "outcome": "clarify", "gaps": gaps, "evidence_ids": []}
     fields = _merge(state["fields"], proposal, work)
     gaps = [
         key for key in REQUIRED[intent] if ("symptoms" if key == "symptom" else key) not in fields
@@ -179,13 +203,99 @@ def _classify(state: IntakeState, runtime: Runtime[Context]):
         outcome = "clarify"
     elif intent == Intent.SOFTWARE:
         outcome = "deferred"
-    elif work.request.action == "edit" and fields == state["fields"]:
+    elif work.request.action == "edit" and _same_details(state["fields"], fields):
         outcome = "clarify"
         gaps = ["edit"]
     else:
         outcome = "preview"
-    ctx.candidate = fields, gaps
-    return {**counters, "fields": fields, "gaps": gaps, "outcome": outcome}
+    # Both snapshots come from the owned draft and the validated extraction.
+    problem = store.software_problem(fields)
+    evidence_ids = (
+        state["evidence_ids"]
+        if problem is not None and problem == store.software_problem(state["fields"])
+        else []
+    )
+    ctx.candidate = DraftCandidate(fields, gaps, evidence_ids)
+    return {
+        **counters,
+        "fields": fields,
+        "gaps": gaps,
+        "evidence_ids": evidence_ids,
+        "outcome": outcome,
+    }
+
+
+def _route(state: IntakeState):
+    if state["outcome"] in {"clarify", "preview"}:
+        return state["outcome"]
+    return "stop"
+
+
+def _tool_phase(state: IntakeState) -> Phase | None:
+    if not state["fields"].get("category") or {"intent", "edit"}.intersection(state["gaps"]):
+        return None
+    return {"clarify": "intake", "preview": "planning", "deferred": "evidence"}.get(
+        state["outcome"]
+    )
+
+
+def _select_tools(state: IntakeState, runtime: Runtime[Context]):
+    ctx = runtime.context
+    phase = _tool_phase(state)
+    if phase is None:
+        return {}
+    counters = ctx.step()
+    # Only a narrow projection of the validated draft goes into the model prompt.
+    fields = state["fields"]
+    description = {
+        key: fields[key]
+        for key in (
+            "category",
+            "product",
+            "symptoms",
+            "environment",
+            "item",
+            "quantity",
+            "application_name",
+            "level",
+            "justification",
+        )
+        if key in fields
+    }
+    result = ctx.model.select_tool(
+        ctx.work.turn,
+        ctx.work.request.text,
+        tools=schemas(phase),
+        context={**description, "missing_fields": state["gaps"]},
+        history=ctx.work.history,
+        required=phase == "evidence",
+    )
+    updates = {**counters, "tool_note": ""}
+    if result.outcome != "success" or not result.value.tool_calls:
+        return updates
+    updates.update(ctx.step())
+    session = ToolSession(ctx.model, ctx.work.turn, fields, state["gaps"])
+    execution = session.dispatch(phase, result.value)
+    if isinstance(execution.value, RelatedResult) and execution.value.tickets:
+        # Suggestions never merge tickets or change the draft.
+        updates["tool_note"] = " Related tickets may exist in your ticket list."
+    if isinstance(execution.value, ResourcesResult) and execution.value.choices:
+        labels: dict[str, list[str]] = {}
+        for choice in execution.value.choices:
+            levels = labels.setdefault(choice.asset_tag or choice.name, [])
+            if choice.level and choice.level not in levels:
+                levels.append(choice.level)
+        choices = ", ".join(
+            f"{label} ({', '.join(level.replace('_', '-') for level in levels)})"
+            if levels
+            else label
+            for label, levels in list(labels.items())[:3]
+        )
+        updates["tool_note"] = f" Available information for your request includes {choices}."
+    # Classification already dropped incompatible references. An empty lookup adds none.
+    evidence_ids = list(session.evidence) or state["evidence_ids"]
+    ctx.candidate = DraftCandidate(fields, state["gaps"], evidence_ids)
+    return {**updates, "tried_queries": session.queries, "evidence_ids": evidence_ids}
 
 
 def _clarify(state: IntakeState, runtime: Runtime[Context]):
@@ -202,7 +312,11 @@ def _clarify(state: IntakeState, runtime: Runtime[Context]):
             "outcome": "clarification_limit",
             "question": "Your draft is saved. Supply the remaining details when you are ready.",
         }
-    return {**counters, "fields": fields, "question": QUESTIONS[state["gaps"][0]]}
+    return {
+        **counters,
+        "fields": fields,
+        "question": QUESTIONS[state["gaps"][0]] + state.get("tool_note", ""),
+    }
 
 
 def _preview(state: IntakeState, runtime: Runtime[Context]):
@@ -217,7 +331,7 @@ def _preview(state: IntakeState, runtime: Runtime[Context]):
     answer = (
         f"Review {summary} for {view.justification}. {view.priority} targets are "
         f"{view.response_hours} hours for response and {view.disposition_hours} hours for disposition. "
-        "Confirm this version to submit, or edit the details."
+        "Confirm this version to submit, or edit the details." + state.get("tool_note", "")
     )
     return {**counters, "phase": "ready_to_submit", "fields": fields, "question": answer}
 
@@ -248,6 +362,7 @@ def _persist(state: IntakeState, runtime: Runtime[Context]):
         gaps=state["gaps"],
         answer=state["question"],
         outcome=state["outcome"],
+        evidence_refs=state["evidence_ids"],
     )
     return {**counters, "draft_version": version}
 
@@ -268,6 +383,7 @@ def _wait(state: IntakeState, runtime: Runtime[Context]):
 def build_intake_graph(saver):
     graph = StateGraph(IntakeState, context_schema=Context)
     graph.add_node("classify", _classify)
+    graph.add_node("select_tools", _select_tools)
     graph.add_node("clarify", _clarify)
     graph.add_node("preview", _preview)
     graph.add_node("stop", _stop)
@@ -277,8 +393,9 @@ def build_intake_graph(saver):
         START, lambda s: "wait" if s["outcome"] == "restore" else "classify"
     )
     graph.add_conditional_edges(
-        "classify", lambda s: s["outcome"] if s["outcome"] in {"clarify", "preview"} else "stop"
+        "classify", lambda s: "select_tools" if _tool_phase(s) else _route(s)
     )
+    graph.add_conditional_edges("select_tools", _route)
     for node in ("clarify", "preview", "stop"):
         graph.add_edge(node, "persist")
     graph.add_conditional_edges(
@@ -319,13 +436,16 @@ class Intake:
                 report("intake", reason, turn.correlation_id, started)
                 if not work.replay:
                     state = initial(work)
-                    fields, gaps = ctx.candidate or (state["fields"], state["gaps"])
+                    candidate = ctx.candidate or DraftCandidate(
+                        state["fields"], state["gaps"], state["evidence_ids"]
+                    )
                     store.finish(
                         engine,
                         work,
                         phase="collecting",
-                        fields=fields,
-                        gaps=gaps,
+                        fields=candidate.fields,
+                        gaps=candidate.gaps,
+                        evidence_refs=candidate.evidence_ids,
                         answer=RETRY,
                         outcome=reason,
                         fallback=True,
@@ -353,6 +473,7 @@ class Intake:
             if (
                 waiting(snapshot, "wait", _reference(state))
                 and snapshot.values.get("turn_id") == state["turn_id"]
+                and snapshot.values.get("evidence_ids") == state["evidence_ids"]
             ):
                 return
         else:

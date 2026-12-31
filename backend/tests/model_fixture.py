@@ -64,3 +64,20 @@ def vector(size=1536):
         "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * size}],
         "usage": {"prompt_tokens": 7, "total_tokens": 7},
     }
+
+
+def native_chat(name, args, call_id="call_fixture", *, finish="tool_calls"):
+    return chat(
+        None,
+        finish=finish,
+        tool_calls=[
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": args if isinstance(args, str) else json.dumps(args),
+                },
+            }
+        ],
+    )

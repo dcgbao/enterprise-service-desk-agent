@@ -6,6 +6,7 @@ from itertools import chain
 from uuid import UUID
 
 import tiktoken
+from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from app.ai.contracts import Contract, valid_text
 from app.config import ModelSettings
@@ -33,6 +34,13 @@ unless corrected. Quote the exact supporting text, separating excerpts from diff
 with a newline. Leave each unsupported field null. A priority label is not evidence. List applicable gaps for clarification."""
 )
 
+TOOL_SELECTION = BOUNDARY.replace(
+    "Return only the required schema, with every key present and no extra keys.",
+    "Select at most one registered tool when it helps the current turn. "
+    "Use the native tool interface and every required argument. "
+    "Skip optional calls when no lookup is useful. Never request business writes.",
+)
+
 GROUNDING = (
     BOUNDARY
     + """
@@ -54,10 +62,13 @@ class RequesterText:
 def prepare(
     settings: ModelSettings,
     instruction: str,
-    schema: type[Contract],
+    schema: type[Contract] | None,
     current: RequesterText,
     history: tuple[RequesterText, ...] = (),
     passages: dict[str, str] | None = None,
+    *,
+    tools: tuple = (),
+    tool_context: dict | None = None,
 ):
     if not valid_text(current.text, settings.message_chars) or any(
         not isinstance(message, RequesterText)
@@ -75,10 +86,15 @@ def prepare(
 
     encoding = tiktoken.get_encoding("o200k_base")
     # Include the response format and a margin for chat framing and provider schema wrapping.
+    wire_contract = (
+        [convert_to_openai_tool(tool, strict=True) for tool in tools]
+        if tools
+        else schema.model_json_schema()
+    )
     fixed = (
         256
         + len(encoding.encode_ordinary(instruction))
-        + len(encoding.encode_ordinary(json.dumps(schema.model_json_schema())))
+        + len(encoding.encode_ordinary(json.dumps(wire_contract)))
     )
     selected = [current]
     for older in chain((None,), reversed(history)):
@@ -87,6 +103,8 @@ def prepare(
         data = {"requester_messages": [message.text for message in selected]}
         if passages is not None:
             data["passages"] = passages
+        if tool_context is not None:
+            data["validated_draft"] = tool_context
         candidate = json.dumps(data, ensure_ascii=False)
         if fixed + len(encoding.encode_ordinary(candidate)) > settings.model_input_tokens:
             if older is None:
